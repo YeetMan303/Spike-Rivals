@@ -1,0 +1,25 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Spikeline online check</title>
+<body style="font:16px system-ui;padding:16px;background:#111;color:#eee">
+<h3>Spikeline online check</h3><pre id="o" style="white-space:pre-wrap"></pre>
+<script type="module">
+import { createPeerRoomNamespace } from '../js/net/peerroom.js';
+const o = document.getElementById('o'); const t0 = performance.now();
+const log = (s) => { o.textContent += ((performance.now() - t0) / 1000).toFixed(1) + 's  ' + s + '\n'; };
+const ns = createPeerRoomNamespace({ timeout: 15000 });
+const code = 'vb-t' + Math.random().toString(36).slice(2, 6);
+try {
+  log('host: claiming ' + code);
+  const h = await ns.join(code, { hub: true }); log('host: ready as ' + h.myId);
+  log('guest: joining');
+  const g = await ns.join(code, { hub: false }); log('guest: ready as ' + g.myId);
+  await h.presence({ v: 1, host: 1, n: 'H' }); await g.presence({ v: 1, n: 'G' });
+  await new Promise((r) => setTimeout(r, 1500));
+  log('host sees: ' + JSON.stringify(h.peers().map((p) => [p.peer, p.presence])));
+  log('guest sees: ' + JSON.stringify(g.peers().map((p) => [p.peer, p.presence])));
+  const ok = h.peers().length === 2 && g.peers().length === 2;
+  log(ok ? 'RESULT: OK' : 'RESULT: FAIL (presence not shared)');
+  const bad = await ns.join('vb-nobody' + Date.now(), { hub: false }).then(() => 'joined?!', (e) => e.message); log('bad code: ' + bad);
+  h.leave(); g.leave();
+} catch (e) { log('RESULT: ERROR ' + (e.code || '') + ' ' + (e.message || e)); }
+</script>
