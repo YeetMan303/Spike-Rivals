@@ -13,3 +13,5 @@ On a normal website, phones connect to each other with WebRTC through PeerJS (`l
 Inside claude.ai it uses the page's room instead.
 
 Tests (Node 20+): `node tests/teams.test.mjs`, `node tests/netsync.test.mjs 0.1 S`, `node tools/botmatch.mjs 2 1`.
+
+Play it: https://yeetman303.github.io/Spike-Rivals/
