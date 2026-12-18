@@ -3,7 +3,7 @@
 <body style="font:16px system-ui;padding:16px;background:#111;color:#eee">
 <h3>Spikeline online check</h3><pre id="o" style="white-space:pre-wrap"></pre>
 <script type="module">
-import { createRelayRoomNamespace } from '../js/net/relayroom.js';
+const { createRelayRoomNamespace } = await import('../js/net/relayroom.js?t=' + Date.now());
 const o = document.getElementById('o'); const t0 = performance.now();
 const log = (s) => { o.textContent += ((performance.now() - t0) / 1000).toFixed(1) + 's  ' + s + '\n'; };
 const b = new URLSearchParams(location.search).get('b'); const ns = createRelayRoomNamespace(b ? { brokers: [b] } : {});
