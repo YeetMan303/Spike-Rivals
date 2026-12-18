@@ -5,12 +5,15 @@
 //   ns.join(name, { hub }) -> room with presence(patch), peers(), onPeers(fn, onErr), onConnection(fn), leave()
 // Each page sends its whole presence (latest wins) to one topic per room; everyone in the room sees it.
 // A page that goes quiet for EXPIRE ms is treated as gone. Messages are public: never put secrets in them.
+// Tried in order; everyone in a room normally lands on the first one. The first uses the normal https port,
+// so it also gets through strict Wi-Fi that blocks other ports.
 const BROKERS = [
-  'wss://broker.emqx.io:8084/mqtt',
-  'wss://broker.hivemq.com:8884/mqtt',
+  { url: 'wss://public.cloud.shiftr.io', user: 'public', pass: 'public' },
+  { url: 'wss://broker.emqx.io:8084/mqtt' },
+  { url: 'wss://broker.hivemq.com:8884/mqtt' },
 ];
 const LIMIT = 4096;
-const SEND_MS = 40;       // at most 25 presence messages a second per page
+const SEND_MS = 50;       // at most 20 presence messages a second per page
 const BEAT_MS = 1000;     // resend presence at least this often
 const EXPIRE_MS = 12000;  // a page silent this long has left (phones pause pages in the background)
 const err = (code, message) => Object.assign(new Error(message || code), { code });
@@ -22,7 +25,7 @@ function str(s) { const b = enc.encode(s); return [b.length >> 8, b.length & 255
 function packet(type, body) { return new Uint8Array([type, ...remLen(body.length), ...body]); }
 
 class Mqtt {
-  constructor(url, clientId, timeout) { this.url = url; this.clientId = clientId; this.timeout = timeout; this.onMessage = null; this.onClose = null; this.buf = new Uint8Array(0); this.pid = 1; }
+  constructor(b, clientId, timeout) { this.url = b.url; this.user = b.user; this.pass = b.pass; this.clientId = clientId; this.timeout = timeout; this.onMessage = null; this.onClose = null; this.buf = new Uint8Array(0); this.pid = 1; }
   connect() {
     return new Promise((res, rej) => {
       let ws;
@@ -33,7 +36,8 @@ class Mqtt {
       const to = setTimeout(() => { if (!done) { done = true; try { ws.close(); } catch { /* ignore */ } rej(err('unavailable')); } }, this.timeout);
       ws.onopen = () => {
         // CONNECT: clean session, keep alive 30 s
-        const body = [...str('MQTT'), 4, 0x02, 0, 30, ...str(this.clientId)];
+        const flags = 0x02 | (this.user ? 0x80 : 0) | (this.pass ? 0x40 : 0);
+        const body = [...str('MQTT'), 4, flags, 0, 30, ...str(this.clientId), ...(this.user ? str(this.user) : []), ...(this.pass ? str(this.pass) : [])];
         ws.send(packet(0x10, body));
       };
       ws.onmessage = (ev) => {
@@ -102,11 +106,11 @@ class RelayRoom {
 
   async _open() {
     let lastErr = null;
-    for (const url of (this.url ? [this.url] : this.brokers)) {
+    for (const b of (this.broker ? [this.broker] : this.brokers)) {
       try {
-        const m = new Mqtt(url, 'sl-' + this.myId + '-' + Math.random().toString(36).slice(2, 6), this.timeout);
+        const m = new Mqtt(typeof b === 'string' ? { url: b } : b, 'sl-' + this.myId + '-' + Math.random().toString(36).slice(2, 6), this.timeout);
         await m.connect();
-        this.url = url; this.mq = m;
+        this.broker = b; this.url = typeof b === 'string' ? b : b.url; this.mq = m;
         m.onMessage = (t, p) => this._recv(p);
         m.onClose = () => this._dropped();
         m.subscribe(this.topic);
