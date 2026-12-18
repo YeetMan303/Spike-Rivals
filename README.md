@@ -8,7 +8,7 @@ An original 3D volleyball game for phones, played in the browser.
 - Four original songs and sound effects, and you can add your own songs in Settings.
 - Online play: one phone taps **Host a game** and shares the 4-letter code; friends tap **Join** and type it.
 
-It is a static site with no build step: host this folder anywhere (for example Netlify) and open `index.html`.
+It is a static site with no build step: host this folder anywhere (GitHub Pages from the `main` branch root works as is) and open `index.html`.
 On a normal website, phones connect to each other with WebRTC through PeerJS (`lib/peerjs.min.js`, MIT licence).
 Inside claude.ai it uses the page's room instead.
 
