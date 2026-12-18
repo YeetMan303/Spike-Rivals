@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#0b1626">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="format-detection" content="telephone=no">
+<title>Spikeline Volleyball</title>
+<!-- start all module downloads at once instead of one import level at a time (three.js is ~690 KB) -->
+<link rel="modulepreload" href="./js/main.js">
+<link rel="modulepreload" href="./lib/three.module.min.js">
+<link rel="modulepreload" href="./js/render/renderer.js">
+<link rel="modulepreload" href="./js/render/arena.js">
+<link rel="modulepreload" href="./js/render/athlete.js">
+<link rel="modulepreload" href="./js/render/effects.js">
+<link rel="modulepreload" href="./js/render/textures.js">
+<link rel="modulepreload" href="./js/render/geo.js">
+<link rel="modulepreload" href="./js/render/beach.js">
+<link rel="modulepreload" href="./js/sim/match.js">
+<link rel="modulepreload" href="./js/sim/core.js">
+<link rel="modulepreload" href="./js/game/session.js">
+<link rel="modulepreload" href="./js/data/teams.js">
+<link rel="modulepreload" href="./js/ui/teambuilder.js">
+<meta name="claude:search" content="Spikeline Volleyball: a 3D mobile volleyball game with full-team or position-lock play, custom teams and jerseys, bots, and online multiplayer with room codes.">
+<style>
+  html,body{margin:0;height:100%;background:#0b1626;overflow:hidden;overscroll-behavior:none;-webkit-tap-highlight-color:transparent;touch-action:none}
+  #app{position:fixed;inset:0;overflow:hidden;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#fff}
+  #view{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none}
+  .ui{position:absolute;inset:0;z-index:30;pointer-events:none}
+  .screen{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;pointer-events:auto;
+    background:linear-gradient(180deg,rgba(6,12,22,.55),rgba(6,12,22,.82));padding:max(10px,env(safe-area-inset-top)) max(12px,env(safe-area-inset-right)) max(10px,env(safe-area-inset-bottom)) max(12px,env(safe-area-inset-left));box-sizing:border-box}
+  .card{background:rgba(13,27,42,.94);border:1px solid rgba(255,255,255,.14);border-radius:16px;width:min(760px,100%);max-height:100%;display:flex;flex-direction:column;box-shadow:0 10px 40px rgba(0,0,0,.5)}
+  .head{display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid rgba(255,255,255,.1)}
+  .head h2{margin:0;font-size:19px;font-weight:900;letter-spacing:.3px}
+  .body{overflow:auto;padding:10px 14px 14px;-webkit-overflow-scrolling:touch;touch-action:pan-y}
+  .body h3{margin:12px 0 4px;font-size:14px;color:#ffb703;text-transform:uppercase;letter-spacing:1px}
+  .row{display:flex;align-items:center;gap:10px;padding:6px 0;border-bottom:1px solid rgba(255,255,255,.05)}
+  .lbl{width:110px;flex:none;font-size:13px;font-weight:800;color:#cfe0f5}
+  .ctl{flex:1;display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+  .btn{font:800 14px system-ui,sans-serif;color:#fff;background:#24405f;border:1px solid rgba(255,255,255,.2);border-radius:10px;padding:9px 14px;cursor:pointer;touch-action:manipulation}
+  .btn:disabled{opacity:.45}
+  .btn.big{font-size:16px;padding:12px 18px;min-width:190px}
+  .btn.small{padding:6px 10px;font-size:13px}
+  .btn.primary{background:linear-gradient(180deg,#ffc53d,#e08a00);color:#1a1200;border-color:#ffe08a}
+  .btn.blue{background:linear-gradient(180deg,#3d9bff,#1c5fd1)}
+  .btn.green{background:linear-gradient(180deg,#2fc77f,#13855a)}
+  .btn.red{background:linear-gradient(180deg,#e05555,#a32222)}
+  .btn.ghost{background:transparent}
+  .btn.arrow{padding:8px 11px;font-size:16px}
+  .seg{display:flex;flex-wrap:wrap;gap:5px}
+  .sg{font:700 13px system-ui,sans-serif;color:#dbe8f7;background:#18304a;border:1px solid rgba(255,255,255,.15);border-radius:9px;padding:8px 11px;cursor:pointer;touch-action:manipulation}
+  .sg.on{background:#ffb703;color:#1a1200;border-color:#ffe08a}
+  .tpick{display:flex;align-items:center;gap:8px}
+  .tpick canvas{width:64px;height:64px}
+  .tinfo{display:flex;flex-direction:column;min-width:130px}
+  .tinfo b{font-size:15px}.tinfo span{font-size:12px;color:#9fc3e8}
+  .actions{display:flex;flex-wrap:wrap;gap:10px;justify-content:center;padding-top:12px}
+  .stack{display:flex;flex-direction:column;gap:8px;align-items:center}
+  .home{background:radial-gradient(ellipse at center,rgba(6,12,22,.15),rgba(6,12,22,.75))}
+  .homebox{display:flex;flex-direction:column;align-items:center;gap:12px}
+  .logo{font-weight:900;font-size:clamp(34px,8vw,64px);letter-spacing:2px;text-shadow:0 4px 0 rgba(0,0,0,.45),0 0 30px rgba(0,0,0,.5);line-height:1;text-align:center}
+  .logo span{color:#ffb703}
+  .logo small{display:block;font-size:.32em;letter-spacing:.6em;color:#cfe0f5;margin-top:6px}
+  .homebtns{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  .homebtns .btn:first-child{grid-column:span 2}
+  .howto p{margin:6px 0 10px;font-size:14px;line-height:1.45;color:#e6eef8}
+  .dim{color:#9fb4cc;font-size:12.5px}.center{text-align:center}
+  .warn{color:#ffb4a8;font-size:13px}
+  .big-score{font-size:30px;font-weight:900;text-align:center;margin:6px 0}
+  table.stats{margin:8px auto;border-collapse:collapse;font-size:14px}
+  table.stats th,table.stats td{padding:5px 14px;text-align:center;border-bottom:1px solid rgba(255,255,255,.08)}
+  table.stats td:first-child{text-align:left;color:#cfe0f5}
+  .inp{font:700 15px system-ui,sans-serif;background:#0a1624;color:#fff;border:1px solid rgba(255,255,255,.25);border-radius:9px;padding:9px 11px;width:160px;touch-action:manipulation}
+  .inp.code{width:90px;text-transform:uppercase;letter-spacing:4px;text-align:center}
+  .plist{display:flex;flex-direction:column;gap:4px;margin:4px 0 8px}
+  .pl{display:flex;align-items:center;gap:10px;background:#12263b;border-radius:9px;padding:7px 10px}
+  .pl.me{outline:2px solid #ffb703}
+  .side{width:24px;height:24px;border-radius:6px;display:flex;align-items:center;justify-content:center;font-weight:900;font-size:13px}
+  .side.s0{background:#1c5fd1}.side.s1{background:#c2410c}
+  .tbholder{position:absolute;inset:0;pointer-events:auto}
+  .toast{position:absolute;left:50%;bottom:16%;transform:translateX(-50%);background:rgba(8,16,28,.92);border:1px solid rgba(255,255,255,.2);padding:9px 14px;border-radius:10px;
+    font-size:14px;font-weight:700;z-index:60;opacity:0;transition:opacity .2s;pointer-events:none;max-width:80%;text-align:center}
+  .toast.on{opacity:1}
+  .rotate{position:absolute;inset:0;z-index:70;background:rgba(6,12,22,.92);display:none;flex-direction:column;align-items:center;justify-content:center;gap:12px;font-weight:800;font-size:18px;text-align:center}
+  .rotate small{font-size:12px;color:#9fb4cc;font-weight:600}
+  .rot-ph{width:46px;height:78px;border:4px solid #fff;border-radius:10px;animation:rot 1.6s ease-in-out infinite}
+  @keyframes rot{0%,30%{transform:rotate(0)}60%,100%{transform:rotate(-90deg)}}
+  @media (max-height:420px){.btn.big{padding:9px 14px;min-width:160px;font-size:15px}.logo{font-size:40px}.row{padding:4px 0}}
+  /* mobile hardening: no text selection, long-press callouts, font inflation or focus zoom */
+  html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
+  #app{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+  #app input,#app textarea{-webkit-user-select:text;user-select:text;-webkit-touch-callout:default}
+  .inp{font-size:16px}
+  .rotate{cursor:pointer}
+  /* boot / loading screen (shown before any module loads; also the error screen) */
+  .boot{position:fixed;inset:0;z-index:100;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;
+    background:radial-gradient(ellipse at center,#14304f,#0b1626 70%);color:#fff;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+    padding:max(14px,env(safe-area-inset-top)) max(16px,env(safe-area-inset-right)) max(14px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left));
+    box-sizing:border-box;text-align:center;transition:opacity .35s;-webkit-user-select:none;user-select:none}
+  .boot.gone{opacity:0;pointer-events:none}
+  .boot .blogo{font-weight:900;font-size:clamp(30px,8vw,56px);letter-spacing:2px;line-height:1;text-shadow:0 4px 0 rgba(0,0,0,.45)}
+  .boot .blogo span{color:#ffb703}
+  .boot .blogo small{display:block;font-size:.32em;letter-spacing:.6em;color:#cfe0f5;margin-top:6px}
+  .boot .bball{width:42px;height:42px;border-radius:50%;border:4px solid rgba(255,255,255,.2);border-top-color:#ffb703;border-right-color:#3d9bff;animation:bspin .9s linear infinite}
+  @keyframes bspin{to{transform:rotate(360deg)}}
+  .boot .bbar{width:min(260px,70vw);height:8px;border-radius:4px;background:rgba(255,255,255,.12);overflow:hidden}
+  .boot .bbar i{display:block;height:100%;width:3%;background:linear-gradient(90deg,#ffc53d,#e08a00);border-radius:4px;transition:width .25s}
+  .boot .bmsg{font-weight:700;font-size:14px;color:#9fc3e8;min-height:1.3em}
+  .boot .berr{display:none;max-width:460px;background:rgba(13,27,42,.94);border:1px solid rgba(255,255,255,.16);border-radius:14px;padding:14px 16px;text-align:left;
+    max-height:70vh;overflow:auto;-webkit-overflow-scrolling:touch;touch-action:pan-y}
+  .boot.failed .berr,.boot.slow .berr{display:block}
+  .boot.failed .bball,.boot.failed .bbar,.boot.failed .bmsg{display:none}
+  .boot .berr b{display:block;font-size:17px;margin-bottom:6px;color:#ffe08a}
+  .boot .berr p{margin:6px 0;font-size:14px;line-height:1.4;color:#e6eef8}
+  .boot .berr ul{margin:6px 0 10px;padding-left:20px;font-size:14px;line-height:1.45;color:#e6eef8}
+  .boot .berr button{font:800 15px system-ui,sans-serif;color:#1a1200;background:linear-gradient(180deg,#ffc53d,#e08a00);border:1px solid #ffe08a;border-radius:10px;padding:10px 18px;touch-action:manipulation;cursor:pointer}
+  @media (max-height:500px){.boot{gap:8px}.boot .blogo{font-size:26px}.boot .blogo small{margin-top:3px}
+    .boot .berr{max-height:calc(100% - 60px);padding:10px 14px}.boot .berr b{font-size:15px}.boot .berr p,.boot .berr ul{font-size:13px;margin:4px 0}}
+  .boot .berr .tech{font-size:11px;color:#8aa3bf;word-break:break-word;margin-top:8px}
+  .glnote{position:fixed;left:50%;top:max(10px,env(safe-area-inset-top));transform:translateX(-50%);z-index:90;display:none;align-items:center;gap:10px;
+    background:rgba(8,16,28,.94);border:1px solid rgba(255,255,255,.2);border-radius:10px;padding:8px 12px;font:700 13px system-ui,sans-serif;color:#fff}
+  .glnote button{font:800 13px system-ui,sans-serif;background:#ffb703;color:#1a1200;border:0;border-radius:8px;padding:6px 10px}
+</style>
+</head>
+<body>
+<div id="app">
+  <canvas id="view"></canvas>
+</div>
+<div class="boot" id="boot" role="status" aria-live="polite">
+  <div class="blogo"><span>SPIKE</span>LINE<small>VOLLEYBALL</small></div>
+  <div class="bball"></div>
+  <div class="bbar"><i></i></div>
+  <div class="bmsg">Loading the game…</div>
+  <div class="berr"><b></b><p class="btxt"></p><button type="button" class="bretry">Try again</button><ul class="btips"></ul><div class="tech"></div></div>
+</div>
+<div class="glnote" id="glnote"><span></span><button type="button">Reload</button></div>
+<!-- Boot loader (classic script, runs before any module): progress, WebGL2 check, error and timeout screens.
+     window.__slBoot: { fail(kind, detail), ready(), gpu: { renderer, maxTex } } -->
+<script>
+(function () {
+  var boot = document.getElementById('boot');
+  var bar = boot.querySelector('.bbar i'), msg = boot.querySelector('.bmsg');
+  var B = window.__slBoot = { started: false, done: false, failed: false, gpu: null, lastError: '' };
+  var TIPS = {
+    app: 'Update the Claude app from the App Store or Google Play, then open the game again.',
+    browser: 'Or open the game in your phone\'s browser (Safari on iPhone, Chrome on Android).',
+    os: 'Make sure your phone has the latest system update (iOS 15 or newer, Android 8 or newer).',
+    net: 'Check your connection (Wi-Fi or mobile data) and tap Try again.',
+    close: 'Close other apps and browser tabs, then tap Try again.'
+  };
+  var KINDS = {
+    webgl: ['3D graphics are not available', 'This phone or viewer could not start WebGL 2, which the game needs to draw the court.', ['app', 'browser', 'os', 'close']],
+    old: ['This viewer is too old for the game', 'The game needs a newer web engine than this app or browser has.', ['app', 'browser', 'os']],
+    load: ['The game could not load', 'Part of the game did not download or could not start.', ['net', 'app', 'browser']],
+    timeout: ['Loading is taking too long', 'The game files have not finished downloading.', ['net', 'app', 'browser']],
+    lost: ['The graphics stopped', 'The phone reset the 3D graphics (this can happen when memory runs low).', ['close', 'app', 'browser']]
+  };
+  function show(kind, detail, soft) {
+    var k = KINDS[kind] || KINDS.load;
+    boot.querySelector('.berr b').textContent = k[0];
+    boot.querySelector('.btxt').textContent = soft ? 'Still loading. A slow connection can take a minute. You can keep waiting or try again.' : k[1];
+    var ul = boot.querySelector('.btips'); ul.innerHTML = '';
+    for (var i = 0; i < k[2].length; i++) { var li = document.createElement('li'); li.textContent = TIPS[k[2][i]]; ul.appendChild(li); }
+    boot.querySelector('.tech').textContent = detail ? 'Details: ' + String(detail).slice(0, 300) : '';
+  }
+  B.fail = function (kind, detail) {
+    if (B.failed) return;
+    B.failed = true; B.kind = kind; stopTimers();
+    show(kind, detail || B.lastError, false);
+    boot.className = 'boot failed';
+    try { console.warn('[spikeline] boot failed:', kind, detail || ''); } catch (e) { /* ignore */ }
+  };
+  B.ready = function () {
+    if (B.failed || B.done) return;
+    B.done = true; stopTimers(); setBar(1);
+    var raf = window.requestAnimationFrame || function (f) { return setTimeout(f, 16); };
+    raf(function () { raf(function () { boot.className = 'boot gone'; setTimeout(function () { if (boot.parentNode && B.done) boot.parentNode.removeChild(boot); }, 450); }); });
+  };
+  boot.querySelector('.bretry').addEventListener('click', function () { location.reload(); });
+
+  // progress: weighted count of finished module downloads (three.js is most of the bytes), plus a slow creep
+  var want = 0.03, shown = 0.03, seen = {};
+  function setBar(v) { shown = v; bar.style.width = Math.round(Math.min(1, v) * 100) + '%'; }
+  try {
+    if (window.PerformanceObserver) {
+      var po = new PerformanceObserver(function (list) {
+        var es = list.getEntries();
+        for (var i = 0; i < es.length; i++) {
+          var n = es[i].name || '';
+          if (seen[n] || !/\.js(\?|$)/.test(n)) continue;
+          seen[n] = 1; want += /three\.module/.test(n) ? 0.55 : 0.022;
+        }
+      });
+      po.observe({ type: 'resource', buffered: true });
+    }
+  } catch (e) { /* no resource timing: creep only */ }
+  var t0 = Date.now();
+  var tick = setInterval(function () {
+    if (B.done || B.failed) return;
+    var sec = (Date.now() - t0) / 1000;
+    var target = Math.min(0.95, Math.max(want, Math.min(0.9, sec / 25)));
+    setBar(shown + (target - shown) * 0.25);
+    if (sec > 6 && !B.started) msg.textContent = 'Starting…';
+  }, 120);
+  // soft notice at 25 s, hard failure at 90 s
+  var slowT = setTimeout(function () { if (!B.done && !B.failed) { show('timeout', '', true); boot.className = 'boot slow'; msg.textContent = 'Still loading…'; } }, 25000);
+  var hardT = setTimeout(function () { if (!B.done && !B.failed) B.fail(B.started ? 'timeout' : 'old', B.lastError || 'no response after 90 s'); }, 90000);
+  function stopTimers() { clearInterval(tick); clearTimeout(slowT); clearTimeout(hardT); }
+
+  // errors before the game is up: syntax errors mean the engine is too old; others are kept for the details line
+  window.addEventListener('error', function (e) {
+    if (B.done || B.failed) return;
+    var t = e && e.target;
+    if (t && t !== window && (t.tagName === 'SCRIPT' || t.tagName === 'LINK')) { B.lastError = 'could not download ' + (t.src || t.href || 'a file'); return; }
+    var m = (e && (e.message || (e.error && e.error.message))) || 'error';
+    B.lastError = m;
+    if (/SyntaxError|Unexpected (token|identifier)|import/i.test(m) && !B.started) B.fail('old', m);
+  }, true);
+  window.addEventListener('unhandledrejection', function (e) {
+    if (B.done || B.failed) return;
+    var r = e && e.reason; B.lastError = (r && (r.message || String(r))) || 'unhandled rejection';
+  });
+  // modules never ran (no ES module support): <script nomodule> or this check catches it
+  window.addEventListener('load', function () { setTimeout(function () { if (!B.started && !B.failed) B.fail('old', 'module scripts did not run'); }, 4000); });
+
+  // WebGL 2 check before downloading three.js (r170 needs WebGL 2). Also records GPU info for the auto quality pick.
+  try {
+    var c = document.createElement('canvas');
+    var gl = c.getContext('webgl2');
+    if (!gl) B.fail('webgl', 'getContext("webgl2") returned null');
+    else {
+      var info = { renderer: '', maxTex: 0 };
+      try {
+        var ext = gl.getExtension('WEBGL_debug_renderer_info');
+        info.renderer = String(gl.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER) || '');
+        info.maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE) || 0;
+      } catch (e) { /* ignore */ }
+      B.gpu = info;
+      try { var lose = gl.getExtension('WEBGL_lose_context'); if (lose) lose.loseContext(); } catch (e) { /* ignore */ }
+    }
+  } catch (e) { B.fail('webgl', e && e.message); }
+
+  // WebGL context loss on the game canvas (iOS does this under memory pressure)
+  var note = document.getElementById('glnote'), lostT = 0;
+  note.querySelector('button').addEventListener('click', function () { location.reload(); });
+  var view = document.getElementById('view');
+  view.addEventListener('webglcontextlost', function () {
+    note.querySelector('span').textContent = 'Graphics paused by the phone. Restoring…'; note.style.display = 'flex';
+    clearTimeout(lostT);
+    lostT = setTimeout(function () { note.querySelector('span').textContent = 'The graphics could not come back. Tap Reload.'; }, 5000);
+  });
+  view.addEventListener('webglcontextrestored', function () {
+    clearTimeout(lostT);
+    note.querySelector('span').textContent = 'Graphics restored. If the court looks wrong, reload.';
+    setTimeout(function () { note.style.display = 'none'; }, 6000);
+  });
+
+  // stop pinch / double-tap zoom and long-press menus outside text fields (iOS ignores user-scalable=no)
+  function inField(e) { var t = e.target; return t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA'); }
+  ['gesturestart', 'gesturechange', 'gestureend'].forEach(function (n) { document.addEventListener(n, function (e) { e.preventDefault(); }, { passive: false }); });
+  document.addEventListener('dblclick', function (e) { if (!inField(e)) e.preventDefault(); }, { passive: false });
+  document.addEventListener('touchmove', function (e) { if (e.touches && e.touches.length > 1) e.preventDefault(); }, { passive: false });
+  document.addEventListener('contextmenu', function (e) { if (!inField(e)) e.preventDefault(); });
+})();
+</script>
+<script nomodule>window.__slBoot && window.__slBoot.fail('old', 'no ES module support');</script>
+<script type="module">
+  const B = window.__slBoot || { fail() {}, ready() {} };
+  B.started = true;
+  if (!B.failed) {
+    import('./js/main.js').then(() => B.ready())
+      .catch((e) => B.fail('load', (e && (e.message || String(e))) || 'import failed'));
+  }
+</script>
+</body>
+</html>

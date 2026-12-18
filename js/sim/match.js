@@ -1,0 +1,1558 @@
+// Spikeline Volleyball: the match simulation (rules, rotations, ball, players, bots).
+// Host-authoritative and DOM-free, so it runs in the browser, on the multiplayer host and in Node tests.
+import {
+  G, DT, BALL_R, COURT, ROLES, BACK_SLOTS, FRONT_SLOTS, clamp, lerp, sideSign, hyp, toWorld, toLocal,
+  makeRng, solveLaunch, ballAt, timeToHeightDown, netCrossing, apexHeight, predictLanding, inCourt,
+  skill, standReach, jumpHeight, runSpeed, setCourt,
+} from './core.js';
+
+// ---------------------------------------------------------------- config
+export const DEFAULT_CFG = {
+  points: 25,        // points to win a set
+  lastPoints: 15,    // points in the deciding set
+  bestOf: 3,         // 1, 3 or 5 sets
+  difficulty: 'normal', // bots: easy | normal | pro
+  autoMove: false,   // true: humans' players run to the right spot when the stick is idle (assist)
+  firstServe: 0,
+};
+const DIFF = { easy: 0.74, normal: 0.88, pro: 1.0 };
+
+// Lanes: where each attack is hit (local coords: lx right of a player facing the net, lz from the net).
+export const LANES = {
+  '4': { name: 'Outside', hit: [-3.5, 0.75], start: [-4.4, 4.2], tempo: 1.12 },
+  'Q': { name: 'Quick', hit: [-0.4, 0.6], start: [-0.9, 3.0], tempo: 0.46 },
+  'R': { name: 'Right side', hit: [3.5, 0.75], start: [4.3, 4.0], tempo: 0.98 },
+  'P': { name: 'Pipe', hit: [0.2, 3.55], start: [0.2, 7.3], tempo: 0.98 },
+  'D': { name: 'Back right', hit: [2.9, 3.55], start: [3.4, 7.3], tempo: 0.98 },
+};
+// ---------------------------------------------------------------- play calls (US club set calls)
+// The setter faces the left antenna: "in front of the setter" is toward -lx, "behind" toward +lx.
+// call = short label on buttons, tip = what the hitter does on that route.
+Object.assign(LANES, {
+  'Q': { ...LANES.Q, quick: true, call: 'Quick' },   // legacy keys, still valid
+  'R': { ...LANES.R, call: 'Right' },
+  '4': { name: 'Outside high', call: '4', hit: [-3.6, 0.8], start: [-4.6, 4.3], tempo: 1.2, tip: 'high ball to the left antenna: start your approach as the set peaks' },
+  'H': { name: 'Hut', call: 'Hut', hit: [-3.7, 0.7], start: [-4.6, 4.0], tempo: 0.95, tip: 'lower, faster outside: go as the setter releases' },
+  'G': { name: 'Go', call: 'Go', hit: [-4.0, 0.7], start: [-4.4, 3.4], tempo: 0.72, tip: 'fastest outside: be on your second step as the setter touches it' },
+  '32': { name: '32', call: '32', hit: [-2.1, 0.7], start: [-3.2, 3.6], tempo: 0.8, tip: 'shorter outside set inside the antenna: go as the setter touches it' },
+  '1': { name: '1 (quick)', call: '1', hit: [0.25, 0.55], start: [0.0, 2.8], tempo: 0.42, quick: true, tip: 'stay close to the setter, jump as the pass reaches them' },
+  'B1': { name: 'Back 1', call: 'Back 1', hit: [1.75, 0.55], start: [1.2, 2.8], tempo: 0.45, quick: true, tip: 'quick just behind the setter: stay close, jump as the pass reaches them' },
+  '3': { name: 'Shoot (3)', call: '3', hit: [-1.4, 0.6], start: [-0.7, 2.9], tempo: 0.55, quick: true, tip: 'quick pushed left: jump just after the setter touches it' },
+  'SL': { name: 'Slide', call: 'Slide', hit: [3.3, 0.6], start: [0.0, 2.2], tempo: 0.62, quick: true, tip: 'run behind the setter along the net, jump off one foot as the setter touches it' },
+  '2': { name: '2 (high middle)', call: '2', hit: [-0.1, 0.7], start: [-0.3, 3.2], tempo: 0.95, tip: 'high ball in the middle: go as the setter releases' },
+  '5': { name: '5 (high right)', call: '5', hit: [3.6, 0.8], start: [4.4, 4.2], tempo: 1.15, tip: 'high ball to the right antenna: go as the set peaks' },
+  'RD': { name: 'Red', call: 'Red', hit: [3.7, 0.7], start: [4.4, 3.8], tempo: 0.85, tip: 'lower, faster right side: go as the setter releases' },
+  'P': { name: 'Pipe', call: 'Pipe', hit: [0.2, 3.55], start: [0.2, 7.3], tempo: 0.95, tip: 'back-row middle: take off behind the 3 m line as the setter touches it' },
+  'D': { name: 'D (back right)', call: 'D', hit: [2.9, 3.55], start: [3.4, 7.3], tempo: 0.95, tip: 'back-row right: take off behind the 3 m line' },
+});
+// A play gives each front-row attacker a lane; the back-row outside always runs a pipe, the back-row
+// opposite a D. fav = the lane the setter leans on (about 2.5x as often). mix = setter's choice.
+export const PLAYS = [
+  { id: 'base', name: 'Base', desc: 'Outside 4, middle 1, opposite 5. The standard offense.', OH: '4', MB: '1', OPP: '5' },
+  { id: 'one', name: '1 ball', desc: 'Middle in the air on a 1 as the setter touches it. Outside on a Hut.', OH: 'H', MB: '1', OPP: '5', fav: '1' },
+  { id: 'back1', name: 'Back 1', desc: 'Middle runs the quick behind the setter. Outside 4, opposite 5.', OH: '4', MB: 'B1', OPP: '5' },
+  { id: 'slide', name: 'Slide', desc: 'Middle runs behind the setter to the right antenna. Outside Go, opposite 2.', OH: 'G', MB: 'SL', OPP: '2' },
+  { id: 'go', name: 'Go (tempo)', desc: 'Fast tempo everywhere: outside Go, middle 1, opposite Red.', OH: 'G', MB: '1', OPP: 'RD' },
+  { id: 'red', name: 'Red', desc: 'Fast set to the opposite on the right side. Outside Hut, middle 1.', OH: 'H', MB: '1', OPP: 'RD', fav: 'RD' },
+  { id: 'dq', name: 'Double quick', desc: 'Middle runs a 1 in front, opposite a Back 1 behind. Outside 4.', OH: '4', MB: '1', OPP: 'B1' },
+  { id: 'x', name: 'X play', desc: 'Middle runs a 1, outside cuts inside on a 32. Opposite 5.', OH: '32', MB: '1', OPP: '5' },
+  { id: 'shoot', name: 'Shoot', desc: 'Middle runs a 3 to the left of the setter. Outside Go, opposite 5.', OH: 'G', MB: '3', OPP: '5' },
+  { id: 'pipe', name: 'Pipe', desc: 'Set the back-row middle. Front row runs 4, 1, 5 to hold the block.', OH: '4', MB: '1', OPP: '5', fav: 'P' },
+  { id: 'high', name: 'High balls', desc: 'Safe, high sets: outside 4, middle 2, opposite 5.', OH: '4', MB: '2', OPP: '5' },
+  { id: 'mix', name: "Setter's choice", desc: 'The setter calls a different play every time you get the ball.', mix: true },
+];
+const PLAY_BY_ID = Object.fromEntries(PLAYS.map((p) => [p.id, p]));
+export const isPlayId = (id) => typeof id === 'string' && !!PLAY_BY_ID[id];
+const BOT_PLAY_W = { base: 3, one: 2, back1: 1.4, slide: 1.4, go: 1.4, red: 1.2, dq: 1, x: 1, shoot: 1, pipe: 1, high: 0.6, mix: 1.5 };
+const OOS_LANE = { 'H': '4', 'G': '4', '32': '4', 'RD': '5', 'R': '5' };  // out of system: fast pins become high balls
+const SLOW_MO = 0.25;     // time scale while a human setter picks a set (cfg.slowMo: false turns it off; default on)
+const SETTER_SPOT = [0.9, 0.85];
+const PASS_H = 0.85, SET_H = 2.35, FREE_H = 0.9;
+const TIMING_W = 0.2;     // seconds either side of perfect for a timed press
+
+// ---------------------------------------------------------------- creation
+export function createMatch(teams, cfg = {}, seed = Date.now() & 0xffff) {
+  const c = { ...DEFAULT_CFG, ...cfg };
+  setCourt(!!c.beach, !!c.bigCourt);
+  const state = {
+    v: 1, t: 0, phase: 'pre', phaseT: 0,
+    teams: [teams[0], teams[1]],
+    cfg: c,
+    score: [0, 0], sets: [0, 0], setNo: 1, setScores: [],
+    serving: c.firstServe ?? 0, rot: [0, 0], serverId: null,
+    ball: { x: 0, y: 1, z: 6, vx: 0, vy: 0, vz: 0, visible: true, spin: 0, heldBy: null,
+            touchTeam: -1, touches: 0, lastId: -1, lastKind: '', lastTeam: -1, served: false, bounces: 0 },
+    rally: { next: null, set: null, n: 0, lastPointReason: '' },
+    players: [],
+    humans: {},     // pid -> { hid, lock: bool } set by the game layer
+    events: [],
+    winner: -1,
+    stats: [newStats(), newStats()],
+    seed,
+  };
+  for (let team = 0; team < 2; team++) {
+    for (let ri = 0; ri < 7; ri++) {
+      const r = teams[team].roster[ri];
+      const h = r?.look?.height ?? 1.9;
+      const rt = r?.ratings ?? {};
+      state.players.push({
+        id: team * 7 + ri, team, ri, role: ROLES[ri],
+        x: 0, z: sideSign(team) * 5, y: 0, vy: 0, vx: 0, vz: 0, face: team === 0 ? 0 : Math.PI,
+        anim: 'idle', animT: 0, speed: 0, onCourt: true, slot: -1,
+        tx: 0, tz: 0, air: false, jumpT: 0, takeoffLz: 9, jumpMax: jumpHeight(rt.jump ?? 6),
+        reach: standReach(h), top: runSpeed(rt.speed ?? 6), r: { serve: 6, pass: 6, set: 6, attack: 6, block: 6, jump: 6, speed: 6, ...rt },
+        plan: null, pend: null, cool: 0, hitArmed: 0, aimLx: 0, aimLz: 0,
+      });
+    }
+  }
+  state.play = [isPlayId(c.play0) ? c.play0 : 'base', isPlayId(c.play1) ? c.play1 : 'base'];
+  placeLineups(state);
+  enterPre(state, true);
+  return state;
+}
+
+function newStats() { return { kills: 0, aces: 0, blocks: 0, errors: 0, digs: 0 }; }
+
+// Which roster index stands in each rotation slot (index 0..5 = slots 1..6). The libero takes the
+// back-row middle's place unless a human has locked onto that middle.
+export function lineup(state, team) {
+  if (state.cfg.beach) return beachLineup(state, team);
+  const out = [];
+  for (let p = 0; p < 6; p++) {
+    let ri = (p + state.rot[team]) % 6;
+    const isBack = BACK_SLOTS.includes(p);
+    if (isBack && (ri === 2 || ri === 5) && !state.humans[team * 7 + ri]) ri = 6;
+    out.push(ri);
+  }
+  return out;
+}
+
+function placeLineups(state) {
+  if (state.cfg.beach) return placeBeach(state);
+  for (let team = 0; team < 2; team++) {
+    const lu = lineup(state, team);
+    for (const p of teamPlayers(state, team)) { p.onCourt = false; p.slot = -1; }
+    lu.forEach((ri, slot) => { const p = state.players[team * 7 + ri]; p.onCourt = true; p.slot = slot; });
+    for (const p of teamPlayers(state, team)) {
+      if (!p.onCourt) { p.tx = -7.2; p.tz = sideSign(team) * 4.5; }
+    }
+  }
+}
+
+const teamPlayers = (state, team) => state.players.slice(team * 7, team * 7 + 7);
+const onCourt = (state, team) => teamPlayers(state, team).filter((p) => p.onCourt);
+const isFront = (p) => FRONT_SLOTS.includes(p.slot);
+const isHuman = (state, p) => !!state.humans[p.id];
+const kindOfRole = (p) => p.role.replace(/[12]/, '');
+
+function emit(state, ev) { state.events.push(ev); }
+function msg(state, text, tone = 'info') { emit(state, { type: 'msg', text, tone }); }
+
+function setAnim(p, a) { if (p.anim !== a) { p.anim = a; p.animT = 0; } }
+
+// ---------------------------------------------------------------- phases
+function enterPre(state, first = false) {
+  state.phase = 'pre'; state.phaseT = 0;
+  placeLineups(state);
+  const st = state.serving;
+  const server = state.players[st * 7 + lineup(state, st)[0]];
+  state.serverId = server.id;
+  const b = state.ball;
+  Object.assign(b, { vx: 0, vy: 0, vz: 0, heldBy: server.id, touchTeam: -1, touches: 0, lastId: -1, lastTeam: -1, lastKind: '', served: false, bounces: 0, visible: true, spin: 0 });
+  state.rally.next = null; state.rally.set = null;
+  for (const p of state.players) { p.plan = null; p.pend = null; p.hitArmed = 0; p.air = false; p.y = 0; p.vy = 0; }
+  if (first) {
+    for (const p of state.players) { const f = formationSpot(state, p); p.x = f.x; p.z = f.z; }
+  }
+}
+
+function serveSpot(state, team) {
+  if (state.cfg.beach) return toWorld(team, 1.4, COURT.halfL + 0.9);
+  const w = toWorld(team, 2.2, 10.2);
+  return w;
+}
+
+// Target spot for a player before the serve and in base defence.
+function formationSpot(state, p) {
+  if (!p.onCourt) return { x: -7.2, z: sideSign(p.team) * 4.5 };
+  if (state.cfg.beach) return beachFormation(state, p);
+  const team = p.team;
+  const k = kindOfRole(p);
+  const front = isFront(p);
+  if ((state.phase === 'pre' || state.phase === 'serve' || state.phase === 'toss') && p.id === state.serverId) {
+    return serveSpot(state, team);
+  }
+  const receiving = (state.phase === 'pre' || state.phase === 'serve' || state.phase === 'toss') && state.serving !== team;
+  let l;
+  if (receiving) {
+    if (k === 'L') l = [0, 6.3];
+    else if (k === 'OH') l = front ? [-2.8, 5.7] : [2.8, 6.0];
+    else if (k === 'S') l = front ? [1.6, 0.9] : [2.4, 3.2];
+    else if (k === 'MB') l = front ? [0.3, 1.4] : [0, 6.3];
+    else l = front ? [3.7, 1.8] : [3.9, 8.0];
+  } else {
+    l = baseDefense(p);
+  }
+  return toWorld(team, l[0], l[1]);
+}
+
+function baseDefense(p) {
+  const k = kindOfRole(p);
+  if (isFront(p)) {
+    if (k === 'OH') return [-3.0, 1.0];
+    if (k === 'MB') return [0, 1.0];
+    return [3.0, 1.0];
+  }
+  if (k === 'OH') return [0, 7.6];
+  if (k === 'L' || k === 'MB') return [-3.1, 6.6];
+  return [3.1, 6.6];
+}
+
+function serveToss(state, p) {
+  const b = state.ball;
+  b.heldBy = null;
+  const f = handPoint(p, 0);
+  b.x = f.x; b.z = f.z; b.y = 1.7;
+  b.vx = 0; b.vz = -sideSign(p.team) * 0.8; b.vy = 6.0; // apex about 3.5 m
+  state.phase = 'toss'; state.phaseT = 0;
+  setAnim(p, 'toss');
+  p.plan = { type: 'serveJump', jumpAt: state.t + 0.42 };
+}
+
+// ---------------------------------------------------------------- main step
+export function stepMatch(state, inputs = {}, rng = Math.random, dt = DT) {
+  state.events = [];
+  state.t += dt; state.phaseT += dt;
+  const b = state.ball;
+
+  // human input first (sets pending actions, jumps)
+  for (const pidStr of Object.keys(state.humans)) {
+    const p = state.players[+pidStr];
+    const inp = inputs[pidStr] || inputs[p.id];
+    if (p && inp) handleHumanInput(state, p, inp, rng);
+  }
+
+  switch (state.phase) {
+    case 'pre':
+      if (state.phaseT > 2.6) { state.phase = 'serve'; state.phaseT = 0; emit(state, { type: 'whistle' }); }
+      break;
+    case 'serve': {
+      const p = state.players[state.serverId];
+      if (!isHuman(state, p) && state.phaseT > 0.9 + rng() * 0.8) serveToss(state, p);
+      else if (isHuman(state, p) && state.phaseT > 12) { serveToss(state, p); p.pend = { kind: 'serve', q: 0.45, auto: true }; }
+      break;
+    }
+    case 'toss': stepToss(state, rng, dt); break;
+    case 'rally': break;
+    case 'dead':
+      if (state.phaseT > 2.2) afterPoint(state);
+      break;
+    case 'setbreak':
+      if (state.phaseT > 4) { state.score = [0, 0]; state.setNo++; state.serving = (state.cfg.firstServe + state.setNo - 1) % 2; state.rot = [0, 0]; enterPre(state, true); }
+      break;
+    default: break;
+  }
+  if (state.phase === 'pre' && state.phaseT === 0) newPointPlays(state, rng);
+
+  // ball held by the server follows their hand
+  if (b.heldBy !== null) {
+    const p = state.players[b.heldBy];
+    const h = handPoint(p, 0);
+    b.x = h.x; b.y = 1.15; b.z = h.z;
+  }
+
+  aiThink(state, rng);
+  movePlayers(state, inputs, dt);
+
+  if (state.phase === 'rally' || state.phase === 'toss' || state.phase === 'dead') stepBall(state, rng, dt);
+  for (const p of state.players) { p.animT += dt; if (p.cool > 0) p.cool -= dt; if (p.hitArmed > 0) p.hitArmed -= dt; }
+  return state;
+}
+
+// ---------------------------------------------------------------- input from humans
+// inp: { mx, mz (world move vector, -1..1), sx, sy (raw stick, sy>0 = toward the net), action, jump, err? }
+function handleHumanInput(state, p, inp, rng) {
+  p.stick = { mx: inp.mx || 0, mz: inp.mz || 0 };
+  p.aimLx = clamp(inp.sx || 0, -1, 1); p.aimLz = clamp(inp.sy || 0, -1, 1);
+  if (inp.play || inp.call) humanCalls(state, p, inp);
+  const b = state.ball;
+  if (inp.jump && !p.air && p.onCourt && p.cool <= 0) {
+    if (state.phase === 'rally' || (state.phase === 'toss' && p.id !== state.serverId)) {
+      startJump(state, p, 1);
+      // approach assist: a hitter jumping for their set drifts into it, like a real approach
+      const st = state.rally.set;
+      if (st && st.team === p.team && st.hitter === p.id) {
+        const tPeak = Math.sqrt(2 * p.jumpMax / G);
+        const hp = handPoint(p, 0.28);
+        const A = state.cfg.autoMove ? 2.6 : 0.8;
+        p.vx = clamp((st.hx - hp.x) / tPeak, -A, A); p.vz = clamp((st.hz - hp.z) / tPeak, -A, A);
+      }
+    }
+  }
+  if (!inp.action || p.cool > 0) return;
+  // Serve
+  if (p.id === state.serverId) {
+    if (state.phase === 'serve') { serveToss(state, p); return; }
+    if (state.phase === 'toss') {
+      const tc = timeToHeightDown(b, 3.0);
+      const err = inp.err ?? (tc === null ? 1 : -tc);
+      p.pend = { kind: 'serve', q: timingQ(err), err };
+      if (Math.abs(err) > TIMING_W * 1.6) { p.pend = null; p.cool = 0.25; msg(state, err < 0 ? 'Too early' : 'Too late', 'bad'); }
+      return;
+    }
+  }
+  if (state.phase !== 'rally') return;
+  // a player who just touched it can't play it again: ignore the press rather than call a double contact
+  if (!p.air && b.touchTeam === p.team && b.lastId === p.id && b.lastKind !== 'block' && b.touches > 0) return;
+  if (p.air) { p.hitArmed = 0.26; p.hitErr = inp.err ?? null; return; }
+  const kind = humanKind(state, p);
+  const h = contactHeight(state, kind);
+  const tc = timeToHeightDown(b, h);
+  const err = inp.err ?? (tc === null ? 9 : -tc);
+  if (err < -TIMING_W * 1.4) { p.cool = 0.8; msg(state, 'Too early!', 'bad'); emit(state, { type: 'timing', pid: p.id, q: 0, label: 'EARLY' }); return; }
+  p.pend = { kind, q: timingQ(err), err, at: state.t, lane: laneFromStick(state, p) };
+  p.cool = 0.3;
+  // An online player pressed on time on their screen, but the ball passed the contact height here
+  // while the press travelled: play it from where the ball was at contact height.
+  const remote = state.humans[p.id]?.remote && inp.err !== undefined;
+  if (remote && (tc === null || tc < 0) && b.launch && rewindTouch(state, p, rng, h)) return;
+  // Late press: the ball already passed the contact height. Play it now if it is still reachable.
+  if (err > 0) tryHumanContact(state, p, rng, true);
+}
+
+function rewindTouch(state, p, rng, h) {
+  const b = state.ball, L = b.launch;
+  const lb = { x: L.x, y: L.y, z: L.z, vx: L.vx, vy: L.vy, vz: L.vz };
+  const tl = timeToHeightDown(lb, h);
+  if (tl === null || tl < 0) return false;
+  const ago = state.t - (L.t + tl);
+  if (ago < 0 || ago > 0.45) return false;
+  const cp = ballAt(lb, tl);
+  if (toLocal(p.team, cp.x, cp.z).lz < -0.1) return false;
+  if (hyp(cp.x - p.x, cp.z - p.z) > reachRadius(p, p.pend.kind) + 1.35) return false;
+  b.x = cp.x; b.y = h; b.z = cp.z; b.vx = L.vx; b.vz = L.vz; b.vy = L.vy - G * tl;
+  state.rally.holdUntil = 0;
+  return tryHumanContact(state, p, rng, true, null);
+}
+
+function timingQ(err) {
+  const e = Math.abs(err);
+  if (e <= 0.04) return 1;
+  return clamp(1 - (e - 0.04) / TIMING_W, 0.05, 1);
+}
+
+function humanKind(state, p) {
+  const b = state.ball;
+  const sameSide = toLocal(p.team, b.x, b.z).lz > -0.3;
+  const touchNo = b.touchTeam === p.team ? b.touches + 1 : 1;
+  if (!sameSide && b.touchTeam === p.team) return 'pass';
+  if (touchNo === 2 && (state.cfg.beach || kindOfRole(p) === 'S' || apexHeight(b) > 2.6)) return 'set';
+  if (touchNo === 3) return 'free';
+  return 'pass';
+}
+
+function contactHeight(state, kind) {
+  const b = state.ball;
+  if (kind === 'set') return Math.min(SET_H, Math.max(1.1, apexHeight(b) - 0.1));
+  if (kind === 'free') return FREE_H;
+  return PASS_H;
+}
+
+// Which set a human setter asked for: left = outside, up = quick, right = right side, down = pipe.
+function laneFromStick(state, p) {
+  const sx = p.aimLx, sy = p.aimLz;
+  if (Math.abs(sx) < 0.35 && Math.abs(sy) < 0.35) return null;
+  if (state.cfg.beach) return beachLane(sx, sy);
+  const d = setCallDirs(state, p.id);
+  if (Math.abs(sx) >= Math.abs(sy)) return sx < 0 ? d.l : d.r;
+  return sy > 0 ? d.u : d.d;
+}
+
+// ---------------------------------------------------------------- toss and serve
+function stepToss(state, rng, dt) {
+  const b = state.ball, p = state.players[state.serverId];
+  // server jumps into the toss
+  if (p.plan?.type === 'serveJump' && state.t >= p.plan.jumpAt && !p.air) {
+    startJump(state, p, 0.75); setAnim(p, 'jump'); p.plan = null; p.cool = 0;
+    const dir = -sideSign(p.team);
+    p.vz = dir * 1.6;
+  }
+  const prevY = b.y - (b.vy * dt - 0.5 * G * dt * dt);
+  const contactH = 3.0;
+  const desc = b.vy < 0;
+  if (isHuman(state, p)) {
+    if (p.pend?.kind === 'serve' && desc && b.y <= contactH + 0.05) { doServe(state, p, rng, p.pend.q, true); return; }
+    if (desc && b.y < (state.humans[p.id]?.remote ? 0.5 : 1.2)) { retoss(state, p); return; }
+  } else if (desc && b.y <= contactH && prevY > contactH - 0.6) {
+    const q = clamp(skill(p.r.serve) * DIFF[state.cfg.difficulty] * (0.78 + rng() * 0.32), 0.05, 1);
+    doServe(state, p, rng, q, false);
+  }
+}
+
+function retoss(state, p) {
+  msg(state, 'Missed the toss, serve again', 'info');
+  state.phase = 'serve'; state.phaseT = 0; state.ball.heldBy = p.id; p.pend = null; p.plan = null;
+}
+
+function doServe(state, p, rng, q, human) {
+  const b = state.ball, opp = 1 - p.team;
+  let lx, lz;
+  if (human) { lx = p.aimLx * 3.6; lz = 5.3 + p.aimLz * 3.2; }
+  else {
+    const zones = [[-3, 7.5], [0, 8], [3, 7.5], [-3, 4.5], [3, 4.5], [0, 6], [-2, 8.3], [2.5, 2.5]];
+    const z = zones[Math.floor(rng() * zones.length)]; lx = z[0]; lz = z[1];
+  }
+  if (state.cfg.beach) [lx, lz] = beachServeAim(p, human, lx, lz);
+  const err = (1 - q) * 3.2;
+  const a = rng() * Math.PI * 2;
+  lx += Math.cos(a) * err * rng(); lz += Math.sin(a) * err * rng() * 1.3;
+  const tgt = toWorld(opp, -lx, lz); // aim lx is from the server's view; the receiver's right is mirrored
+  const from = { x: b.x, y: b.y, z: b.z };
+  const power = (p.r.serve >= 7 || human) ? 0.55 + 0.45 * q : 0.35 + 0.3 * q;
+  const dist = hyp(tgt.x - from.x, tgt.z - from.z);
+  let T = clamp(dist / (13 + power * 12), 0.75, 1.6);
+  let v = solveLaunch(from, { x: tgt.x, y: BALL_R, z: tgt.z }, T);
+  // keep it over the net unless the serve was poor
+  const needClear = q > 0.12 || rng() > 0.55;
+  for (let i = 0; i < 12 && needClear; i++) {
+    const nc = netCrossing(from, v);
+    if (!nc || nc.y > COURT.netH + 0.25) break;
+    T += 0.06; v = solveLaunch(from, { x: tgt.x, y: BALL_R, z: tgt.z }, T);
+  }
+  Object.assign(b, v);
+  b.spin = power > 0.6 ? 25 : 2;
+  setAnim(p, 'serve');
+  p.pend = null; p.plan = null;
+  state.phase = 'rally'; state.phaseT = 0; state.rally.n = 0;
+  b.served = true; b.touchTeam = p.team; b.touches = 0; b.lastId = p.id; b.lastTeam = p.team; b.lastKind = 'serve';
+  state.rally.serveQ = q;
+  state.rally.holdUntil = 0;
+  emit(state, { type: 'hit', kind: 'serve', x: b.x, y: b.y, z: b.z, power });
+  if (human) emit(state, { type: 'timing', pid: p.id, q, label: q > 0.92 ? 'PERFECT' : q > 0.6 ? 'GOOD' : 'OK' });
+  assignNext(state, rng);
+}
+
+// ---------------------------------------------------------------- jumping
+function startJump(state, p, scale = 1) {
+  const h = p.jumpMax * scale;
+  p.vy = Math.sqrt(2 * G * h); p.air = true; p.jumpT = 0; p.y = 0.001;
+  p.takeoffLz = toLocal(p.team, p.x, p.z).lz;
+  const b = state.ball;
+  if (b.touchTeam === p.team && toLocal(p.team, b.x, b.z).lz > 0) p.blocking = false;   // our ball: an attack jump, not a block
+  const opp = b.touchTeam !== p.team && state.phase === 'rally' && toLocal(p.team, b.x, b.z).lz < 0;
+  const nearNet = p.takeoffLz < 1.6;
+  if (p.blocking || (nearNet && opp)) setAnim(p, 'block');
+  else setAnim(p, 'jump');
+  p.cool = 0.08;
+}
+
+function handPoint(p, extra = 0.3) {
+  // the hitting hand sits a little in front of the body, toward the net
+  const s = sideSign(p.team);
+  return { x: p.x + 0.18 * s, y: p.reach + p.y + 0.12, z: p.z - s * extra };
+}
+
+// ---------------------------------------------------------------- movement
+function movePlayers(state, inputs, dt) {
+  const b = state.ball;
+  for (const p of state.players) {
+    if (p.air) {
+      p.vy -= G * dt; p.y += p.vy * dt; p.jumpT += dt;
+      p.x += p.vx * dt; p.z += p.vz * dt;
+      p.vx *= 0.985; p.vz *= 0.985;
+      if (p.y <= 0) { p.y = 0; p.vy = 0; p.air = false; p.vx *= 0.3; p.vz *= 0.3; p.blocking = false; p.plan = p.plan?.type === 'hit' ? null : p.plan; if (['jump', 'spike', 'block', 'serve'].includes(p.anim)) setAnim(p, 'ready'); }
+      // net: players may not cross the centre line much
+      const lz = toLocal(p.team, p.x, p.z).lz;
+      if (lz < 0.25) { const w = toWorld(p.team, toLocal(p.team, p.x, p.z).lx, 0.25); p.z = w.z; }
+      continue;
+    }
+    let tx = p.tx, tz = p.tz, manual = false;
+    const st = p.stick;
+    if (isHuman(state, p) && st && (Math.abs(st.mx) > 0.15 || Math.abs(st.mz) > 0.15)) {
+      manual = true;
+    } else if (isHuman(state, p) && !state.cfg.autoMove && state.phase === 'rally') {
+      tx = p.x; tz = p.z;
+    }
+    let vx, vz;
+    if (manual) {
+      const m = Math.min(1, hyp(st.mx, st.mz));
+      const n = hyp(st.mx, st.mz) || 1;
+      vx = (st.mx / n) * p.top * m; vz = (st.mz / n) * p.top * m;
+    } else {
+      const dx = tx - p.x, dz = tz - p.z, d = hyp(dx, dz);
+      const sp = Math.min(p.top * (p.slow ? 0.45 : 1), d * 6);
+      vx = d > 0.02 ? (dx / d) * sp : 0; vz = d > 0.02 ? (dz / d) * sp : 0;
+    }
+    // acceleration smoothing
+    const k = 1 - Math.exp(-dt * 12);
+    p.vx = lerp(p.vx, vx, k); p.vz = lerp(p.vz, vz, k);
+    p.x += p.vx * dt; p.z += p.vz * dt;
+    p.speed = hyp(p.vx, p.vz);
+    // stay on own side, inside the playing area
+    const loc = toLocal(p.team, p.x, p.z);
+    const lz = clamp(loc.lz, 0.3, 13), lx = clamp(loc.lx, -8.5, 8.5);
+    const w = toWorld(p.team, lx, lz); p.x = w.x; p.z = w.z;
+    // facing: toward the ball in a rally, else toward movement or the net
+    let fx, fz;
+    if (state.phase === 'rally' || state.phase === 'toss') { fx = b.x - p.x; fz = b.z - p.z; }
+    else if (p.speed > 0.6) { fx = p.vx; fz = p.vz; }
+    else { fx = 0; fz = -sideSign(p.team); }
+    if (p.speed > 3.5 && state.phase !== 'rally') { fx = p.vx; fz = p.vz; }
+    const want = Math.atan2(-fx, -fz);
+    let d = want - p.face; while (d > Math.PI) d -= Math.PI * 2; while (d < -Math.PI) d += Math.PI * 2;
+    p.face += d * Math.min(1, dt * 10);
+    // locomotion animation (don't interrupt short action anims)
+    const busy = ['pass', 'set', 'dive', 'serve', 'toss', 'spike', 'block', 'jump'].includes(p.anim) && p.animT < 0.55;
+    const cele = (p.anim === 'celebrate' || p.anim === 'sad') && state.phase === 'dead';
+    if (!busy && !cele) {
+      if (!p.onCourt) setAnim(p, 'bench');
+      else if (p.plan?.type === 'approach' && p.speed > 1) setAnim(p, 'approach');
+      else if (p.speed > 2.2) setAnim(p, 'run');
+      else if (p.speed > 0.5) setAnim(p, 'walk');
+      else setAnim(p, state.phase === 'rally' || state.phase === 'toss' ? 'ready' : 'idle');
+    }
+  }
+}
+
+// ---------------------------------------------------------------- ball
+function stepBall(state, rng, dt) {
+  const b = state.ball;
+  if (b.heldBy !== null) return;
+  // remember where the current flight started (any change of velocity other than gravity is a new launch)
+  const pv = b._pv;
+  if (!pv || Math.abs(b.vx - pv.vx) > 1e-6 || Math.abs(b.vz - pv.vz) > 1e-6 || Math.abs(b.vy - pv.vy) > 1e-6) b.launch = { x: b.x, y: b.y, z: b.z, vx: b.vx, vy: b.vy, vz: b.vz, t: state.t };
+  // an online player's ball: hold the floor call briefly so their press can still arrive
+  if (state.phase === 'rally' && state.rally.holdUntil && state.t < state.rally.holdUntil) {
+    b.vx = 0; b.vy = 0; b.vz = 0; b.y = BALL_R; b._pv = { vx: 0, vy: 0, vz: 0 };
+    return;
+  }
+  const prev = { x: b.x, y: b.y, z: b.z };
+  b.vy -= G * dt;
+  b.x += b.vx * dt; b.y += b.vy * dt; b.z += b.vz * dt;
+  b._pv = { vx: b.vx, vy: b.vy, vz: b.vz };
+  if (b.spin) b.spin *= 0.995;
+
+  if (state.phase === 'dead') {
+    if (b.y < BALL_R) { b.y = BALL_R; if (b.vy < 0) b.vy = -b.vy * 0.45; b.vx *= 0.7; b.vz *= 0.7; }
+    return;
+  }
+  if (state.phase === 'toss') { return; }
+
+  // net plane
+  if ((prev.z > 0) !== (b.z > 0) || (prev.z === 0)) {
+    const f = Math.abs(prev.z) / (Math.abs(prev.z) + Math.abs(b.z) || 1);
+    const cx = prev.x + (b.x - prev.x) * f, cy = prev.y + (b.y - prev.y) * f;
+    const fromTeam = prev.z >= 0 ? 0 : 1;
+    if (Math.abs(cx) > COURT.halfW - 0.02 && cy > COURT.netBottom - 0.2) {
+      return fault(state, fromTeam, Math.abs(cx) < COURT.halfW + 0.35 && cy < COURT.netH + COURT.antennaH ? 'Antenna' : 'Outside the antenna', rng);
+    }
+    if (cy < COURT.netBottom - BALL_R) {
+      // under the net: out of play, the team that touched it last loses the rally
+      return fault(state, b.lastTeam >= 0 ? b.lastTeam : fromTeam, 'Under the net', rng);
+    }
+    // block check before the ball goes through
+    if (cy >= COURT.netH - 0.05 && checkBlock(state, fromTeam, cx, cy, rng)) return;
+    if (cy < COURT.netH + BALL_R) {
+      // into the net: drop back on the same side
+      b.z = (fromTeam === 0 ? 1 : -1) * (BALL_R + 0.02);
+      b.vz = -b.vz * 0.18; b.vx *= 0.4; b.vy = Math.min(b.vy, 0) * 0.3;
+      emit(state, { type: 'net' });
+      if (b.lastKind === 'serve' && b.touches === 0) return fault(state, fromTeam, 'Serve into the net', rng);
+      assignNext(state, rng);
+      return;
+    }
+    // ball crossed to the other side
+    if (b.touchTeam === fromTeam || b.lastTeam === fromTeam) { b.touchTeam = 1 - fromTeam; b.touches = 0; }
+    state.rally.crossed = (state.rally.crossed || 0) + 1;
+    assignNext(state, rng);
+  }
+
+  // contacts for the player whose touch it is
+  checkContacts(state, rng, prev);
+
+  if (state.phase !== 'rally') return;
+  if (b.y <= BALL_R) {
+    b.y = BALL_R;
+    const inside = inCourt(b.x, b.z);
+    const n = state.rally.next, hu = n && state.humans[n.pid];
+    if (inside && hu?.remote && n.team === (b.z >= 0 ? 0 : 1) && !state.rally.holdUntil && n.kind !== 'attack') {
+      state.rally.holdUntil = state.t + clamp(hu.lag ?? 0.2, 0.08, 0.35);
+      b.vx = 0; b.vy = 0; b.vz = 0; b._pv = { vx: 0, vy: 0, vz: 0 };
+      return;
+    }
+    emit(state, { type: 'floor', x: b.x, z: b.z, inCourt: inside });
+    const landSide = b.z >= 0 ? 0 : 1;
+    if (inside) {
+      const winner = 1 - landSide;
+      let reason;
+      if (b.lastKind === 'serve' && b.lastTeam === winner) reason = 'Ace';
+      else if (b.lastKind === 'block' && b.lastTeam === winner) reason = 'Stuff block';
+      else if (state.cfg.beach && b.lastKind === 'block' && b.lastTeam === landSide && state.rally.lastAttack?.team === winner) reason = 'Kill';
+      else if (b.lastTeam === winner && (b.lastKind === 'spike' || b.lastKind === 'tip')) reason = 'Kill';
+      else if (b.lastTeam === landSide) reason = 'Ball down';
+      else reason = 'Ball down';
+      point(state, winner, reason);
+    } else {
+      const lt = b.lastTeam >= 0 ? b.lastTeam : landSide;
+      const winner = 1 - lt;
+      point(state, winner, b.lastKind === 'block' ? 'Off the block, out' : 'Out', true);
+    }
+    b.vy = Math.abs(b.vy) * 0.45; b.vx *= 0.6; b.vz *= 0.6;
+  }
+}
+
+function fault(state, team, reason, rng) {
+  point(state, 1 - team, reason, true);
+}
+
+function point(state, winner, reason, isError = false) {
+  if (state.phase !== 'rally' && state.phase !== 'toss') return;
+  state.score[winner]++;
+  const loser = 1 - winner;
+  if (reason === 'Ace') state.stats[winner].aces++;
+  else if (reason === 'Kill') state.stats[winner].kills++;
+  else if (reason === 'Stuff block') state.stats[winner].blocks++;
+  if (isError) state.stats[loser].errors++;
+  state.rally.lastPointReason = reason;
+  state.rally.lastWinner = winner;
+  emit(state, { type: 'whistle' });
+  emit(state, { type: 'point', team: winner, reason });
+  state.phase = 'dead'; state.phaseT = 0;
+  for (const p of state.players) {
+    if (!p.onCourt) continue;
+    p.plan = null; p.pend = null;
+    if (!p.air) setAnim(p, p.team === winner ? 'celebrate' : 'sad');
+  }
+  // set / match end check happens in afterPoint so the point can be shown first
+}
+
+function afterPoint(state) {
+  const w = state.rally.lastWinner;
+  const target = isDecider(state) ? state.cfg.lastPoints : state.cfg.points;
+  const [a, c] = state.score;
+  const setWon = (a >= target || c >= target) && Math.abs(a - c) >= 2;
+  if (w !== state.serving) { state.rot[w] = (state.rot[w] + 1) % 6; state.serving = w; }
+  if (setWon) {
+    const sw = a > c ? 0 : 1;
+    state.sets[sw]++;
+    state.setScores.push([a, c]);
+    const need = Math.ceil(state.cfg.bestOf / 2);
+    emit(state, { type: 'set', team: sw, score: [a, c] });
+    if (state.sets[sw] >= need) { state.phase = 'over'; state.phaseT = 0; state.winner = sw; emit(state, { type: 'match', team: sw }); return; }
+    state.phase = 'setbreak'; state.phaseT = 0;
+    return;
+  }
+  enterPre(state);
+}
+
+function isDecider(state) {
+  const need = Math.ceil(state.cfg.bestOf / 2);
+  return state.cfg.bestOf > 1 && state.sets[0] === need - 1 && state.sets[1] === need - 1;
+}
+
+// ---------------------------------------------------------------- touches
+// Decide who plays the ball next, based on where it is heading.
+function assignNext(state, rng) {
+  const b = state.ball;
+  const L = predictLanding(b);
+  let landTeam = L.z >= 0 ? 0 : 1;
+  // a ball that will not clear the net stays with the side it is on
+  const sideNow = b.z >= 0 ? 0 : 1;
+  if (landTeam !== sideNow) {
+    const nc = netCrossing(b, { vx: b.vx, vy: b.vy, vz: b.vz });
+    if (nc && nc.y < COURT.netH + BALL_R) landTeam = sideNow;
+  }
+  // a ball that will clearly fly out may still be played if it is on our side and catchable
+  let team = landTeam, touchNo;
+  if (b.touchTeam === team) touchNo = b.touches + 1; else touchNo = 1;
+  // ball going out deep with no touch yet: players let it go (realistic "leave it" call)
+  const outDeep = !inCourt(L.x, L.z) && touchNo === 1 && b.lastTeam !== team;
+  state.rally.next = null;
+  if (touchNo > 3) return;
+  if (outDeep && rng() < 0.82) { state.rally.next = { pid: -1, kind: 'leave', team, touchNo }; return; }
+  let kind, h;
+  if (touchNo === 1) { kind = b.lastKind === 'spike' ? 'dig' : 'pass'; h = kind === 'dig' ? 0.75 : PASS_H; }
+  else if (touchNo === 2) { kind = 'set'; h = Math.min(SET_H, Math.max(1.1, apexHeight(b) - 0.1)); }
+  else {
+    const s = state.rally.set;
+    if (s && s.team === team && state.players[s.hitter]?.onCourt) { state.rally.next = { pid: s.hitter, kind: 'attack', team, touchNo }; return; }
+    kind = 'free'; h = FREE_H;
+  }
+  const tc = timeToHeightDown(b, h);
+  const tt = tc === null ? L.t : Math.max(0, tc);
+  const cp = ballAt(b, tt);
+  const cands = onCourt(state, team).filter((p) => p.id !== b.lastId || b.lastKind === 'block');
+  let best = null, bestScore = 1e9;
+  for (const p of cands) {
+    const d = hyp(cp.x - p.x, cp.z - p.z);
+    const time = d / p.top;
+    let sc = time - tt;
+    const k = kindOfRole(p);
+    if (state.cfg.beach) sc += beachPickBias(state, p, touchNo);
+    else if (touchNo === 1) {
+      if (k === 'S') sc += 0.55;
+      if (k === 'L') sc -= 0.25;
+      if (isFront(p) && k !== 'OH') sc += 0.35;
+    } else if (touchNo === 2) {
+      if (k === 'S') sc -= 2.2; else if (k === 'L' || k === 'OPP') sc -= 0.2;
+    }
+    if (isHuman(state, p)) sc -= state.humans[p.id].lock ? 0.6 : 0.25;
+    if (sc < bestScore) { bestScore = sc; best = p; }
+  }
+  if (!best) return;
+  state.rally.next = { pid: best.id, kind, team, touchNo, h, at: state.t + tt, cx: cp.x, cz: cp.z };
+}
+
+function reachRadius(p, kind) {
+  if (kind === 'set') return 0.75;
+  return 0.85;
+}
+
+function checkContacts(state, rng, prev) {
+  const b = state.ball;
+  if (state.phase !== 'rally') return;
+  // spikes: any airborne player with a planned or armed hit, on the team that may touch
+  for (const p of state.players) {
+    if (!p.air || !p.onCourt) continue;
+    if (p.blocking) continue;
+    const teamMay = b.touchTeam !== p.team || b.touches < 3;
+    if (!teamMay) continue;
+    if (b.lastId === p.id && b.lastKind !== 'block') continue; // can't hit your own touch again
+    const wantsHit = isHuman(state, p) ? p.hitArmed > 0 : (p.plan?.type === 'hit' && !(p.plan.hitAt > state.t + 0.12));  // bots swing at the planned time, not off the setter's hands
+    if (!wantsHit) continue;
+    const hp = handPoint(p, 0.28);
+    const dx = b.x - hp.x, dz = b.z - hp.z, dy = b.y - hp.y;
+    const hd = hyp(dx, dz);
+    const lzBall = toLocal(p.team, b.x, b.z).lz;
+    if (lzBall < -0.4) continue;
+    const tol = isHuman(state, p) ? 0.85 : 0.8;
+    if (hd < tol && dy < 0.45 && dy > -0.9) {
+      const q = isHuman(state, p) ? clamp(1 - Math.max(0, -dy - 0.1) / 0.6 - Math.max(0, hd - 0.3) / 0.8, 0.05, 1)
+        : clamp(1 - Math.max(0, -dy - 0.1) / 0.8 - Math.max(0, hd - 0.35) / 1.2, 0.05, 1);
+      attack(state, p, rng, q);
+      return;
+    }
+  }
+  const n = state.rally.next;
+  // humans pressing early or late may take any reachable ball on their side
+  for (const pidStr of Object.keys(state.humans)) {
+    const p = state.players[+pidStr];
+    if (!p.pend || p.air || !p.onCourt) continue;
+    if (tryHumanContact(state, p, rng, false, prev)) return;
+  }
+  if (!n || n.pid < 0) return;
+  const p = state.players[n.pid];
+  if (!p || p.air) return;
+  if (isHuman(state, p) && n.kind !== 'attack') {
+    // remember when the human's ball passed their contact height, for late presses
+    if (prev.y > n.h && b.y <= n.h && b.vy < 0) p.lateFrom = state.t;
+    return;
+  }
+  if (n.kind === 'attack') return;
+  // bot contact when the ball descends through contact height
+  const h = n.h;
+  if (prev.y > h && b.y <= h && b.vy < 0) {
+    const d = hyp(b.x - p.x, b.z - p.z);
+    const R = reachRadius(p, n.kind);
+    if (d <= R + (state.cfg.beach && (n.kind === 'dig' || b.lastKind === 'block') ? 0.55 : 1.0)) {
+      const dive = d > R;
+      const q0 = botQuality(state, p, n.kind, rng) - (dive ? 0.25 + (d - R) * 0.25 : 0);
+      if (dive) setAnim(p, 'dive');
+      playTouch(state, p, n.kind, clamp(q0, 0.05, 1), rng, null);
+    }
+  }
+}
+
+function tryHumanContact(state, p, rng, latePress, prev) {
+  const b = state.ball;
+  const pend = p.pend;
+  if (!pend) return false;
+  if (state.t - (pend.at ?? state.t) > 1.6) { p.pend = null; return false; }
+  const kind = pend.kind;
+  const h = contactHeight(state, kind);
+  const crossing = prev ? (prev.y > h && b.y <= h && b.vy < 0) : false;
+  const alreadyBelow = b.y <= h && b.vy < 0;
+  if (!(crossing || (latePress && alreadyBelow) || (pend.err > 0 && alreadyBelow))) return false;
+  if (b.y < 0.18) { p.pend = null; return false; }
+  // pressed far too late: the ball is already past you
+  if (pend.err > TIMING_W * 1.3 && !state.humans[p.id]?.remote) { p.pend = null; p.cool = 0.6; msg(state, 'Too late!', 'bad'); emit(state, { type: 'timing', pid: p.id, q: 0, label: 'LATE' }); return false; }
+  const d = hyp(b.x - p.x, b.z - p.z);
+  const R = reachRadius(p, kind) + 0.05;
+  const lz = toLocal(p.team, b.x, b.z).lz;
+  if (lz < -0.1) { p.pend = null; return false; }
+  if (d > R + 0.7) { p.pend = null; msg(state, 'Out of reach: get to the ball', 'bad'); emit(state, { type: 'timing', pid: p.id, q: 0, label: 'MISSED' }); return false; }
+  const dive = d > R;
+  // not squared up under the ball costs control; a dive costs a lot
+  let q = pend.q - (dive ? 0.3 + (d - R) * 0.5 : Math.max(0, d - 0.4) * 0.45);
+  if (dive) setAnim(p, 'dive');
+  q *= 0.7 + 0.3 * skill(p.r[kind === 'set' ? 'set' : 'pass']);
+  // team touch rules for a human taking a ball that wasn't theirs
+  playTouch(state, p, kind === 'pass' && b.lastKind === 'spike' && b.touchTeam !== p.team ? 'dig' : kind, clamp(q, 0.05, 1), rng, pend.lane);
+  emit(state, { type: 'timing', pid: p.id, q: pend.q, label: pend.q > 0.93 ? 'PERFECT' : pend.q > 0.65 ? 'GOOD' : pend.err < 0 ? 'EARLY' : 'LATE' });
+  p.pend = null;
+  return true;
+}
+
+function botQuality(state, p, kind, rng) {
+  const rk = kind === 'set' ? 'set' : kind === 'attack' ? 'attack' : 'pass';
+  const b = state.ball;
+  const sp = hyp(hyp(b.vx, b.vz), b.vy);
+  let q = skill(p.r[rk]) * DIFF[state.cfg.difficulty] * (0.8 + rng() * 0.3);
+  if (kind === 'pass' || kind === 'dig') q -= clamp((sp - 13) / 26, 0, 0.45);
+  if (kind === 'pass' && state.rally.serveQ !== undefined && b.lastKind === 'serve') q -= (state.rally.serveQ - 0.5) * 0.25;
+  return clamp(q, 0.05, 1);
+}
+
+// Count the touch and apply the rules (four hits, double contact).
+function registerTouch(state, p, kind, rng) {
+  const b = state.ball;
+  state.rally.holdUntil = 0;
+  if (kind === 'block') {
+    b.touchTeam = p.team; b.touches = 0; b.lastId = p.id; b.lastTeam = p.team; b.lastKind = 'block';
+    if (state.cfg.beach) b.touches = 1; // beach: the block counts as one of the three touches
+    return true;
+  }
+  if (b.touchTeam === p.team) {
+    if (b.lastId === p.id && b.lastKind !== 'block' && b.touches > 0) { fault(state, p.team, 'Double contact', rng); return false; }
+    b.touches++;
+    if (b.touches > 3) { fault(state, p.team, 'Four hits', rng); return false; }
+  } else { b.touchTeam = p.team; b.touches = 1; }
+  b.lastId = p.id; b.lastTeam = p.team; b.lastKind = kind;
+  return true;
+}
+
+// Pass, dig, set or free ball by player p with quality q.
+function playTouch(state, p, kind, q, rng, laneWanted) {
+  const b = state.ball;
+  if (!registerTouch(state, p, kind, rng)) return;
+  const team = p.team;
+  const from = { x: b.x, y: b.y, z: b.z };
+  let to, T;
+  if (kind === 'pass' || kind === 'dig') {
+    setAnim(p, p.anim === 'dive' ? 'dive' : 'pass');
+    // to the setter's spot, with error growing as quality drops
+    const hum = isHuman(state, p);
+    const err = (1 - q) * (kind === 'dig' ? (hum ? 3.8 : 3.2) : (hum ? 3.3 : 2.6));
+    const a = rng() * Math.PI * 2;
+    const ss = state.cfg.beach ? toWorld(team, BEACH_PASS[0], BEACH_PASS[1]) : toWorld(team, SETTER_SPOT[0], SETTER_SPOT[1] + 0.5);
+    to = { x: ss.x + Math.cos(a) * err, y: 2.4, z: ss.z + Math.sin(a) * err * 0.9 };
+    if (q < (hum ? 0.3 : 0.22)) {
+      // shank: wild ball, sometimes a high overpass, sometimes off the court
+      const over = rng() < 0.25;
+      const w = toWorld(team, (rng() - 0.5) * 12, over ? -2 - rng() * 4 : 1.5 + rng() * 8);
+      to = { x: w.x, y: over ? 2.6 : 1.0, z: w.z };
+    }
+    T = kind === 'dig' ? 1.15 + rng() * 0.25 : 1.35 + rng() * 0.2;
+    // never pass into the net from close range; lift it
+    const lzTo = toLocal(team, to.x, to.z).lz;
+    const minLz = kind === 'dig' ? 1.6 : 1.3;
+    if (lzTo < minLz && q >= (hum ? 0.3 : 0.22)) { const w = toWorld(team, toLocal(team, to.x, to.z).lx, minLz); to.x = w.x; to.z = w.z; }
+    emit(state, { type: 'hit', kind, x: b.x, y: b.y, z: b.z, power: 0.3 });
+    if (kind === 'dig') state.stats[team].digs++;
+    if (isHuman(state, p) || q > 0.92) msg(state, q > 0.9 ? (kind === 'dig' ? 'Great dig!' : 'Perfect pass!') : q > 0.6 ? 'Good pass' : q > 0.3 ? 'Off the net' : 'Shanked', q > 0.6 ? 'good' : 'info');
+  } else if (kind === 'set') {
+    setAnim(p, 'set');
+    const choice = chooseSet(state, p, q, rng, laneWanted);
+    if (choice) {
+      to = choice.to; T = choice.T;
+      state.rally.set = { team, hitter: choice.hitter, lane: choice.lane, hitAt: state.t + T, hx: to.x, hy: to.y, hz: to.z, q };
+      const h = state.players[choice.hitter];
+      if (!isHuman(state, h)) planHit(state, h, state.t + T, to, rng);
+      else emit(state, { type: 'callout', pid: h.id, text: 'SET TO YOU! Jump!' });
+      emit(state, { type: 'hit', kind: 'set', x: b.x, y: b.y, z: b.z, power: 0.2, lane: choice.lane });
+    } else {
+      const w = toWorld(team, -3.2, 1.2);
+      to = { x: w.x, y: 3.0, z: w.z }; T = 1.3; state.rally.set = null;
+    }
+  } else {
+    // free ball / bump over the net
+    setAnim(p, 'pass');
+    const w = toWorld(1 - team, (rng() - 0.5) * 5, 5 + rng() * 3);
+    if (state.cfg.beach) w.z *= 0.8;
+    to = { x: w.x, y: BALL_R, z: w.z }; T = 1.9;
+    for (let i = 0; i < 16; i++) { const c = netCrossing(from, solveLaunch(from, to, T)); if (!c || c.y > COURT.netH + 0.35) break; T += 0.12; }
+    emit(state, { type: 'hit', kind: 'free', x: b.x, y: b.y, z: b.z, power: 0.2 });
+  }
+  Object.assign(b, solveLaunch(from, to, T));
+  b.spin = 1;
+  // a pass or set should clear the net if it is meant to go over; otherwise it may hit the net (real)
+  assignNext(state, rng);
+}
+
+// Pick an attacker and build the set trajectory.
+function chooseSet(state, setter, q, rng, laneWanted) {
+  if (state.cfg.beach) return beachChooseSet(state, setter, q, rng, laneWanted);
+  const team = setter.team;
+  const sl = toLocal(team, setter.x, setter.z);
+  const offTarget = hyp(sl.lx - SETTER_SPOT[0], sl.lz - SETTER_SPOT[1]);
+  const opts = attackOptions(state, team).filter((o) => o.hitter !== setter.id);
+  if (!opts.length) return null;
+  let pick = null;
+  laneWanted = setterCall(state, setter, laneWanted);
+  const oos = offTarget > 2.4 || q < 0.35;
+  // A human hitter already in the air before the set gets a quick tempo set to their hand.
+  const airSet = airborneHitterSet(state, setter, opts, laneWanted, oos);
+  if (airSet) return airSet;
+  if (laneWanted) pick = findCall(opts, laneWanted);
+  if (!pick) {
+    let pool = opts;
+    if (oos) pool = outOfSystem(opts);
+    if (!pool.length) pool = opts;
+    const humanOpt = pool.find((o) => isHuman(state, state.players[o.hitter]));
+    if (humanOpt && !isHuman(state, setter) && rng() < (state.humans[humanOpt.hitter].lock ? 0.68 : 0.4)) pick = humanOpt;
+    else {
+      let tw = 0; for (const o of pool) tw += o.w;
+      let r = rng() * tw; pick = pool[0];
+      for (const o of pool) { r -= o.w; if (r <= 0) { pick = o; break; } }
+    }
+  }
+  const lane = LANES[pick.lane];
+  const hitter = state.players[pick.hitter];
+  const hitY = hitter.reach + hitter.jumpMax * 0.95 + 0.1;
+  const err = (1 - q) * (isHuman(state, setter) ? 2.2 : 1.3);
+  const a = rng() * Math.PI * 2;
+  const w = toWorld(team, lane.hit[0] + Math.cos(a) * err, lane.hit[1] + Math.abs(Math.sin(a)) * err * 0.7);
+  let T = lane.tempo + (1 - q) * 0.15;
+  if (lane.quick && offTarget > 1.3) T = 0.7;
+  // a human hitter on the ground gets a touch more time to react (a quick becomes a high middle ball)
+  if (isHuman(state, hitter) && !hitter.air) T = lane.quick ? Math.max(T, 0.95) : T + 0.08;
+  return { hitter: pick.hitter, lane: pick.lane, to: { x: w.x, y: hitY, z: w.z }, T };
+}
+
+export function attackOptions(state, team) {
+  if (state.cfg.beach) return onCourt(state, team).map((p) => ({ hitter: p.id, lane: 'BM', w: 1 }));
+  const out = [];
+  const pl = currentPlay(state, team);
+  const add = (p, lane, w) => out.push({ hitter: p.id, lane, w: pl.fav === lane ? w * 2.5 : w });
+  for (const p of onCourt(state, team)) {
+    const k = kindOfRole(p);
+    if (k === 'L') continue;
+    if (isFront(p)) {
+      if (k === 'OH') add(p, pl.OH, 4);
+      else if (k === 'MB') add(p, pl.MB, 2);
+      else if (k === 'OPP') add(p, pl.OPP, 3);
+    } else {
+      if (k === 'OH') add(p, 'P', 1.2);
+      else if (k === 'OPP') add(p, 'D', 1.6);
+    }
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------- plays and set calls
+const PLAYS_FIXED = PLAYS.filter((x) => !x.mix);
+// The play a team runs on this possession (setter's choice resolves to a play per possession).
+export function currentPlay(state, team) {
+  const pl = PLAY_BY_ID[state.play?.[team]] || PLAY_BY_ID.base;
+  if (!pl.mix) return pl;
+  const k = (state.rally?.crossed || 0) * 7919 + (state.score?.[0] || 0) * 131 + (state.score?.[1] || 0) * 37 + team * 1009 + (state.setNo || 1) * 17;
+  const h = Math.imul(k + 1, 2654435761) >>> 0;
+  return PLAYS_FIXED[(h >>> 8) % PLAYS_FIXED.length];
+}
+
+export function setPlay(state, team, id) {
+  if ((team !== 0 && team !== 1) || !isPlayId(id) || !state.play) return false;
+  state.play[team] = id;
+  return true;
+}
+
+// A new point: teams with no human on them call a play; set calls from the last rally are cleared.
+function newPointPlays(state, rng) {
+  for (const p of state.players) p.call = null;
+  if (!state.play) state.play = ['base', 'base'];
+  for (let team = 0; team < 2; team++) {
+    if (Object.keys(state.humans).some((pid) => state.players[+pid]?.team === team)) continue;
+    let tw = 0; for (const pl of PLAYS) tw += BOT_PLAY_W[pl.id] || 1;
+    let r = rng() * tw;
+    for (const pl of PLAYS) { r -= BOT_PLAY_W[pl.id] || 1; if (r <= 0) { state.play[team] = pl.id; break; } }
+  }
+}
+
+// inp.play: the team's play call. inp.call: the set a human setter wants (held until the set).
+function humanCalls(state, p, inp) {
+  if (inp.play) setPlay(state, p.team, String(inp.play));
+  if (inp.call && LANES[inp.call]) {
+    const n = state.rally.next;
+    if (state.phase === 'rally' && n && n.kind === 'set' && n.pid === p.id) p.call = String(inp.call);
+  }
+}
+
+// A human setter's tapped call wins over the stick; bots ignore calls.
+function setterCall(state, setter, laneWanted) {
+  if (!isHuman(state, setter)) return laneWanted;
+  const c = setter.call; setter.call = null;
+  return c && LANES[c] ? c : laneWanted;
+}
+
+function findCall(opts, lane) {
+  const o = opts.find((x) => x.lane === lane);
+  if (o) return o;
+  const c = opts.find((x) => OOS_LANE[x.lane] === lane);
+  return c ? { ...c, lane } : null;
+}
+
+// Out of system: no quicks, fast pin sets become high balls.
+function outOfSystem(opts) {
+  return opts.filter((o) => !LANES[o.lane]?.quick).map((o) => (OOS_LANE[o.lane] ? { ...o, lane: OOS_LANE[o.lane] } : o));
+}
+
+// A human hitter who jumped before the set: set to their hand if it can physically get there
+// (time to their peak >= 0.18 s, set speed under 13 m/s), unless a human setter called someone else.
+function airborneHitterSet(state, setter, opts, laneWanted, oos) {
+  const b = state.ball;
+  const called = laneWanted && isHuman(state, setter) ? findCall(opts, laneWanted) : null;
+  for (const o of opts) {
+    const h = state.players[o.hitter];
+    if (!isHuman(state, h) || !h.air) continue;
+    if (called && called.hitter !== h.id) { emit(state, { type: 'callout', pid: h.id, text: 'Decoy: the setter called another hitter' }); continue; }
+    const tPeak = h.vy / G;
+    if (tPeak < 0.18) { emit(state, { type: 'callout', pid: h.id, text: 'Jumped too early: you were the decoy' }); continue; }
+    const hp = handPoint(h, 0.3);
+    const at = { x: hp.x + h.vx * tPeak, y: hp.y + h.vy * tPeak - 0.5 * G * tPeak * tPeak - 0.05, z: hp.z + h.vz * tPeak };
+    const v = solveLaunch({ x: b.x, y: b.y, z: b.z }, at, tPeak);
+    if (hyp(hyp(v.vx, v.vz), v.vy) > 13) { emit(state, { type: 'callout', pid: h.id, text: 'Too far from the setter: decoy' }); continue; }
+    const lane = oos && OOS_LANE[o.lane] ? OOS_LANE[o.lane] : o.lane;
+    emit(state, { type: 'timing', pid: h.id, q: tPeak < 0.32 ? 1 : 0.7, label: tPeak < 0.32 ? 'IN SYNC' : 'EARLY TAKEOFF' });
+    return { hitter: h.id, lane, to: at, T: tPeak };
+  }
+  return null;
+}
+
+// Time (sim s) until the setter's touch on this team's possession, or null.
+export function setContactIn(state, team) {
+  const n = state.rally.next;
+  if (state.phase !== 'rally' || !n || n.kind !== 'set' || n.team !== team) return null;
+  return timeToHeightDown(state.ball, n.h);
+}
+
+// Bot hitters wait at their approach start, then run in so a set on their lane would meet them
+// (quick hitters are at the take-off spot as the setter touches it).
+function hitterRunTarget(state, team, p, opt, n) {
+  const L = LANES[opt.lane];
+  const start = toWorld(team, L.start[0], L.start[1]);
+  if (n.kind !== 'set' || n.touchNo !== 2) return start;
+  const tc = timeToHeightDown(state.ball, n.h);
+  if (tc === null) return start;
+  const tPeak = Math.sqrt(2 * p.jumpMax / G);
+  const take = toWorld(team, L.hit[0] - 0.15, L.hit[1] + 0.55);
+  const jumpIn = tc + L.tempo - tPeak * 0.92;
+  const run = hyp(take.x - p.x, take.z - p.z) / (p.top * 0.85) + 0.1;
+  return jumpIn <= run ? take : start;
+}
+
+// A bot quick hitter who was not set still goes up (a decoy), right as the set leaves.
+function decoyJump(state, p, team) {
+  const b = state.ball, st = state.rally.set;
+  if (isHuman(state, p) || !isFront(p) || !st || st.team !== team || st.hitter === p.id) return false;
+  if (b.lastKind !== 'set' || b.lastTeam !== team || !b.launch || state.t - b.launch.t > 0.12) return false;
+  const opt = attackOptions(state, team).find((o) => o.hitter === p.id);
+  if (!opt || !LANES[opt.lane]?.quick) return false;
+  const L = LANES[opt.lane];
+  const take = toWorld(team, L.hit[0] - 0.15, L.hit[1] + 0.55);
+  if (hyp(take.x - p.x, take.z - p.z) > 1.0) return false;
+  startJump(state, p, 0.85);
+  return true;
+}
+
+// The calls a human setter can make right now: one per attacker in the play (out-of-system
+// passes drop the quicks). Sorted left to right, back row last.
+export function setCallOptions(state, pid) {
+  const p = state.players[pid];
+  if (!p || state.cfg.beach) return []; // beach: the stick picks left, middle or right (beachLane)
+  const team = p.team, b = state.ball, n = state.rally.next;
+  let opts = attackOptions(state, team).filter((o) => o.hitter !== pid);
+  if (n && n.kind === 'set' && n.team === team) {
+    const tc = timeToHeightDown(b, n.h);
+    const cp = ballAt(b, tc === null ? 0 : Math.max(0, tc));
+    const l = toLocal(team, cp.x, cp.z);
+    if (hyp(l.lx - SETTER_SPOT[0], l.lz - SETTER_SPOT[1]) > 2.4) opts = outOfSystem(opts);
+  }
+  return opts.map((o) => {
+    const L = LANES[o.lane], h = state.players[o.hitter], r = state.teams[team]?.roster?.[h.ri];
+    return { lane: o.lane, call: L.call || o.lane, hitter: o.hitter, name: r?.name || '', num: r?.num ?? '', back: L.hit[1] > 2, lx: L.hit[0] };
+  }).sort((a, c) => (a.back - c.back) || (a.lx - c.lx));
+}
+
+// Stick quick pick: left = leftmost front set, right = rightmost, up = the middle's set, down = pipe (else D).
+export function setCallDirs(state, pid) {
+  const opts = setCallOptions(state, pid);
+  const front = opts.filter((o) => !o.back);
+  const mid = front.find((o) => kindOfRole(state.players[o.hitter]) === 'MB') || front.find((o) => LANES[o.lane].quick) || null;
+  const down = opts.find((o) => o.lane === 'P') || opts.find((o) => o.lane === 'D') || null;
+  // left/right from the other front hitters, so every hitter gets a direction (a slide sits right of the opposite's 2)
+  const side = front.length > 2 && mid ? front.filter((o) => o !== mid) : front;
+  const l = side[0] || null, r = side.length > 1 ? side[side.length - 1] : null;
+  return { l: l?.lane ?? null, r: r?.lane ?? null, u: mid?.lane ?? null, d: down?.lane ?? null, opts };
+}
+
+// Time scale the game layer should run at: slow while a human setter's ball comes down to them
+// and they have not called a set yet. DOM-free; cfg.slowMo false turns it off.
+export function slowMoTarget(state) {
+  if (state.cfg?.slowMo === false || state.phase !== 'rally') return 1;
+  const n = state.rally.next;
+  if (!n || n.kind !== 'set' || n.pid < 0 || !state.humans[n.pid]) return 1;
+  const p = state.players[n.pid];
+  if (!p || p.call || p.air) return 1;
+  const tc = timeToHeightDown(state.ball, n.h);
+  if (tc === null || tc <= 0 || tc > 1.0) return 1;
+  return SLOW_MO;
+}
+
+// The route this player runs in the team's play (null if they are not an attacker in it).
+export function routeFor(state, pid) {
+  const p = state.players[pid];
+  if (!p || !p.onCourt || state.cfg.beach) return null;
+  const opt = attackOptions(state, p.team).find((o) => o.hitter === pid);
+  if (!opt) return null;
+  const L = LANES[opt.lane];
+  return { lane: opt.lane, call: L.call || opt.lane, name: L.name, tip: L.tip || '', quick: !!L.quick, play: currentPlay(state, p.team) };
+}
+
+// Rotation slots from state.rot (for a guest's mirror, which only gets rot in snapshots).
+export function syncSlots(state) {
+  for (let team = 0; team < 2; team++) {
+    for (const p of teamPlayers(state, team)) p.slot = -1;
+    lineup(state, team).forEach((ri, slot) => { state.players[team * 7 + ri].slot = slot; });
+  }
+}
+
+// Bot hitter: approach and jump so the hand meets the set.
+function planHit(state, h, hitAt, at, rng) {
+  const tPeak = Math.sqrt(2 * h.jumpMax / G);
+  const errT = (rng() - 0.5) * 0.12 * (1.2 - skill(h.r.attack));
+  const jumpAt = hitAt - tPeak * 0.92 + errT;
+  const s = sideSign(h.team);
+  const take = { x: at.x - 0.15 * s, z: at.z + s * 0.55 };
+  h.plan = { type: 'approach', jumpAt, take, hitAt, at };
+}
+
+function attack(state, p, rng, qContact) {
+  const b = state.ball;
+  const team = p.team, opp = 1 - team;
+  const front = isFront(p);
+  // back-row attack rule: a back-row player hitting above the net must take off behind the 3 m line
+  if (!front && !state.cfg.beach && p.takeoffLz < 3 - 0.05 && b.y > COURT.netH) {
+    if (!registerTouch(state, p, 'spike', rng)) return;
+    setAnim(p, 'spike');
+    return fault(state, team, 'Back-row attack', rng);
+  }
+  if (!registerTouch(state, p, 'spike', rng)) return;
+  setAnim(p, 'spike');
+  const human = isHuman(state, p);
+  const sq = state.rally.set && state.rally.set.team === team ? state.rally.set.q : 0.6;
+  let q = human ? qContact * (0.75 + 0.25 * skill(p.r.attack)) : clamp(skill(p.r.attack) * DIFF[state.cfg.difficulty] * (0.82 + rng() * 0.28) * (0.75 + 0.25 * sq) * (0.6 + 0.4 * qContact), 0.05, 1);
+  const from = { x: b.x, y: b.y, z: b.z };
+  const pl = toLocal(team, b.x, b.z);
+  // aim (opponent court local coords: lx from the hitter's view, lz from the net on the far side)
+  let lx, lz, tip = false;
+  if (human) {
+    const a0 = spikeAimLocal(p.aimLx, p.aimLz, pl.lx);
+    lx = a0.lx; lz = a0.lz; tip = a0.tip;
+  } else {
+    tip = rng() < 0.1;
+    if (tip) { lx = (rng() - 0.5) * 5; lz = 1.3 + rng() * 1.2; }
+    else {
+      const cross = rng() < 0.55;
+      lx = cross ? -pl.lx * (0.4 + rng() * 0.5) : pl.lx * 0.9 + (rng() - 0.5) * 1.2;
+      lz = 4 + rng() * 4.6;
+    }
+  }
+  if (state.cfg.beach) [lx, lz] = beachShotAim(lx, lz, tip, state, p, human, rng);
+  const err = (1 - q) * (tip ? 1.4 : human ? 2.7 : 2.6);
+  const a = rng() * Math.PI * 2;
+  lx += Math.cos(a) * err * rng(); lz += Math.sin(a) * err * rng();
+  // convert: hitter-view lx -> world on the opponent's side (right of the hitter = left of the receiver)
+  const wx = sideSign(team) * lx;
+  const wz = -sideSign(team) * lz;
+  let T;
+  if (tip) T = 0.8 + rng() * 0.2;
+  else {
+    const speed = 15 + p.r.attack * 1.05 * (0.55 + 0.45 * q) + (human ? 2 : 0);
+    const dist = hyp(wx - from.x, wz - from.z);
+    T = clamp(dist / speed, 0.3, 0.9);
+  }
+  let v = solveLaunch(from, { x: wx, y: BALL_R, z: wz }, T);
+  // contact low on the ball: a poor swing may not clear the net
+  const nc = netCrossing(from, v);
+  if (nc && nc.y < COURT.netH + 0.15 && !tip) {
+    if (q > 0.55 || !human) { // good hitters roll it over by hitting a touch higher / deeper
+      for (let i = 0; i < 10; i++) { T += 0.05; v = solveLaunch(from, { x: wx, y: BALL_R, z: wz }, T); const c = netCrossing(from, v); if (!c || c.y > COURT.netH + 0.15) break; }
+    }
+  }
+  Object.assign(b, v);
+  b.spin = tip ? 0 : 30;
+  b.lastKind = tip ? 'tip' : 'spike';
+  emit(state, { type: 'hit', kind: tip ? 'tip' : 'spike', x: b.x, y: b.y, z: b.z, power: tip ? 0.2 : 0.5 + 0.5 * q });
+  if (human) emit(state, { type: 'timing', pid: p.id, q: qContact, label: qContact > 0.85 ? 'CRUSHED' : qContact > 0.55 ? 'GOOD SWING' : 'WEAK' });
+  p.plan = null; p.hitArmed = 0; p.cool = 0.5;
+  state.rally.set = null;
+  state.rally.lastAttack = { team, x: b.x, t: state.t };
+  assignNext(state, rng);
+}
+
+// Blocks: the attacked ball crossing the net near raised hands.
+function checkBlock(state, fromTeam, cx, cy, rng) {
+  const b = state.ball;
+  if (b.lastKind !== 'spike' && b.lastKind !== 'tip') return false;
+  const defTeam = 1 - fromTeam;
+  let best = null, bestTop = 0;
+  for (const p of onCourt(state, defTeam)) {
+    if (!p.air || !(isFront(p) || state.cfg.beach)) continue;
+    const lz = toLocal(defTeam, p.x, p.z).lz;
+    if (lz > 1.3) continue;
+    const top = p.reach + p.y + 0.22;
+    if (Math.abs(p.x - cx) <= (state.cfg.beach ? 0.5 : 0.62) && cy <= top && cy >= COURT.netH - 0.1) {
+      if (top > bestTop) { bestTop = top; best = p; }
+    }
+  }
+  if (!best) return false;
+  const p = best;
+  const human = isHuman(state, p);
+  const timing = clamp(p.y / p.jumpMax, 0, 1);
+  const sk = human ? 0.65 + 0.35 * skill(p.r.block) : skill(p.r.block) * DIFF[state.cfg.difficulty];
+  const over = (bestTop - cy) / 0.6;
+  const r = rng();
+  const pStuff = clamp(0.07 + 0.24 * sk * timing + 0.06 * over, 0.04, 0.42);
+  const pSoft = 0.32;
+  const pTool = 0.12;
+  if (state.cfg.beach && r >= pStuff + pSoft + pTool) return false; // beach: a miss is no touch (it would count as one)
+  registerTouch(state, p, 'block', rng);
+  emit(state, { type: 'hit', kind: 'block', x: cx, y: cy, z: 0, power: 0.7 });
+  const sAtt = sideSign(fromTeam);
+  b.z = sAtt * 0.12; b.x = cx; b.y = cy;
+  if (r < pStuff) {
+    b.vz = sAtt * (2.5 + rng() * 3); b.vy = -2 - rng() * 3; b.vx = (rng() - 0.5) * 2;
+    b.z = sAtt * 0.15;
+    msg(state, 'BLOCKED!', 'good');
+    if (state.cfg.beach) b.vy -= 2.5; // one big blocker at the net: a stuff drops straight down
+    b.touchTeam = fromTeam; b.touches = 0; // the attackers get three fresh touches
+    b.lastTeam = defTeam; b.lastId = p.id; b.lastKind = 'block';
+  } else if (r < pStuff + pSoft) {
+    b.z = -sAtt * 0.15; b.vz = -sAtt * (1 + rng() * 2); b.vy = 3 + rng() * 2.5; b.vx = (rng() - 0.5) * 1.5;
+    msg(state, 'Touched!', 'info');
+  } else if (r < pStuff + pSoft + pTool) {
+    b.z = -sAtt * 0.15; b.vz = -sAtt * (5 + rng() * 4); b.vy = 2 + rng() * 2; b.vx = (cx >= 0 ? 1 : -1) * (5 + rng() * 4);
+    msg(state, 'Off the block!', 'info');
+  } else {
+    return false;
+  }
+  state.rally.set = null;
+  assignNext(state, rng);
+  return true;
+}
+
+// ---------------------------------------------------------------- bots
+function aiThink(state, rng) {
+  const ph = state.phase;
+  const b = state.ball;
+  for (const p of state.players) {
+    if (!p.onCourt) { const f = formationSpot(state, p); p.tx = f.x; p.tz = f.z; continue; }
+    const f = formationSpot(state, p);
+    p.slow = false;
+    if (ph === 'pre' || ph === 'serve' || ph === 'setbreak' || ph === 'over') { p.tx = f.x; p.tz = f.z; p.slow = ph !== 'pre'; continue; }
+    if (ph === 'toss') {
+      if (p.id === state.serverId) { p.tx = p.x; p.tz = p.z; continue; }
+      p.tx = f.x; p.tz = f.z; continue;
+    }
+    if (ph === 'dead') { p.tx = p.x; p.tz = p.z; continue; }
+  }
+  if (ph !== 'rally') return;
+
+  const n = state.rally.next;
+  const setInfo = state.rally.set;
+  for (let team = 0; team < 2; team++) {
+    const players = onCourt(state, team);
+    const ourBall = n && n.team === team;
+    // what the other team is about to do
+    const oppSet = setInfo && setInfo.team !== team ? setInfo : null;
+    for (const p of players) {
+      if (p.air) continue;
+      let tgt = null;
+      const k = kindOfRole(p);
+      const loc = (lx, lz) => toWorld(team, lx, lz);
+      if (ourBall && n.pid === p.id && n.kind !== 'attack' && n.kind !== 'leave') {
+        // go to the contact point (recomputed every step)
+        const tc = timeToHeightDown(b, n.h);
+        const tt = tc === null ? 0 : Math.max(0, tc);
+        const cp = ballAt(b, tt);
+        const s = sideSign(team);
+        tgt = { x: cp.x, z: cp.z + s * 0.25 };
+        if (tt < 0.22 && hyp(cp.x - p.x, cp.z - p.z) < 0.9 && !isHuman(state, p)) setAnim(p, n.kind === 'set' ? 'set' : 'pass');
+      } else if (setInfo && setInfo.team === team && setInfo.hitter === p.id && isHuman(state, p)) {
+        // a human hitter's assist: run to the take-off spot under the set; the jump and swing are theirs
+        const hl = toLocal(team, setInfo.hx, setInfo.hz);
+        tgt = loc(hl.lx - 0.15, Math.max(0.45, hl.lz + 0.35));
+      } else if (p.plan && (p.plan.type === 'approach')) {
+        const pl = p.plan;
+        if (state.t >= pl.jumpAt) {
+          // take off and drift into the ball
+          const tPeak = Math.sqrt(2 * p.jumpMax / G);
+          startJump(state, p, 1);
+          const hand = { x: p.x + 0.18 * sideSign(team), z: p.z - sideSign(team) * 0.28 };
+          p.vx = clamp((pl.at.x - hand.x) / tPeak, -3, 3); p.vz = clamp((pl.at.z - hand.z) / tPeak, -3, 3);
+          p.plan = { type: 'hit', at: pl.at, hitAt: pl.hitAt };
+          continue;
+        }
+        // approach: be at the take-off spot right when it is time to jump
+        const remain = pl.jumpAt - state.t;
+        const d = hyp(pl.take.x - p.x, pl.take.z - p.z);
+        if (remain < 0.85 || d > p.top * remain * 0.9) tgt = pl.take;
+        else { const st = toLocal(team, pl.take.x, pl.take.z); tgt = loc(st.lx + Math.sign(st.lx || 1) * 0.3, st.lz + 2.2); }
+      } else if (state.cfg.beach) {
+        tgt = beachMove(state, p, team, n, setInfo, oppSet, rng);
+        if (p.air) continue; // the blocker just took off
+      } else if (ourBall) {
+        // offence: setter heads to the setting spot, hitters to their approach starts, the rest cover
+        if (k === 'S' && n.touchNo <= 2) { const w = loc(SETTER_SPOT[0], SETTER_SPOT[1] + 0.3); tgt = w; }
+        else {
+          const opt = attackOptions(state, team).find((o) => o.hitter === p.id);
+          if (opt && n.touchNo <= 2 && !(n.pid === p.id)) { tgt = hitterRunTarget(state, team, p, opt, n); }
+          else if (n.touchNo === 3 && n.pid !== p.id) {
+            if (decoyJump(state, p, team)) continue;
+            // cover the hitter
+            const h = state.players[n.pid];
+            const hl = toLocal(team, h.x, h.z);
+            const cov = [[hl.lx - 1.4, 2.6], [hl.lx + 1.4, 2.8], [0, 6.2], [-2.6, 6.5], [2.6, 6.5]];
+            const idx = players.filter((q) => q.id !== n.pid).indexOf(p);
+            const c = cov[clamp(idx, 0, cov.length - 1)];
+            tgt = loc(clamp(c[0], -4.2, 4.2), c[1]);
+          } else { const bd = baseDefense(p); tgt = loc(bd[0], Math.max(bd[1], 1.5)); }
+        }
+      } else {
+        // defence
+        if (oppSet) {
+          const hit = toLocal(team, oppSet.hx, oppSet.hz); // in our local frame
+          if (isFront(p)) {
+            const bd = baseDefense(p);
+            const hx = clamp(hit.lx, -4, 4);
+            // middle always goes, the pin blocker on the hitter's side joins
+            const joins = k === 'MB' || Math.sign(bd[0]) === Math.sign(hx) && Math.abs(hx) > 1.2;
+            if (joins && hit.lz > -1.8) {
+              const off = k === 'MB' ? (hx > 0 ? -0.45 : 0.45) : (hx > 0 ? 0.45 : -0.45);
+              tgt = loc(clamp(hx + off, -4.2, 4.2), 0.42);
+              p.blocking = true;
+              if (!isHuman(state, p)) {
+                const tJump = oppSet.hitAt - 0.33 - (k === 'MB' ? 0 : 0.03) + (rng() - 0.5) * 0.12 * (1.2 - skill(p.r.block));
+                if (state.t >= tJump && state.t < oppSet.hitAt + 0.1 && hyp(tgt.x - p.x, tgt.z - p.z) < 1.2) { startJump(state, p, 0.95); setAnim(p, 'block'); continue; }
+              }
+            } else { tgt = loc(bd[0] * 0.9, 2.6); p.blocking = false; }
+          } else {
+            // back row: read the hitter and dig angles
+            const bd = baseDefense(p);
+            tgt = loc(clamp(bd[0] + hit.lx * 0.25, -4, 4), bd[1] - 0.4);
+          }
+        } else {
+          const bd = baseDefense(p);
+          tgt = loc(bd[0], bd[1]);
+        }
+      }
+      if (tgt) {
+        // humans' players: the assist only moves them if auto-move is on
+        p.tx = tgt.x; p.tz = tgt.z;
+      }
+    }
+  }
+}
+
+// ---------------------------------------------------------------- helpers for the game layer
+// Time (s) until the ball reaches this player's contact height: negative = it already passed.
+export function timingFor(state, pid) {
+  const p = state.players[pid];
+  const b = state.ball;
+  if (state.phase === 'toss' && pid === state.serverId) { const t = timeToHeightDown(b, 3.0); return { kind: 'serve', t }; }
+  if (state.phase !== 'rally') return null;
+  if (p.air) return { kind: 'spike', t: null };
+  const kind = humanKind(state, p);
+  return { kind, t: timeToHeightDown(b, contactHeight(state, kind)) };
+}
+
+export function landingSpot(state) {
+  const b = state.ball;
+  if (state.phase !== 'rally' && state.phase !== 'toss') return null;
+  const L = predictLanding(b);
+  return { x: L.x, z: L.z, t: L.t };
+}
+
+export function aimPoint(state, pid) {
+  const p = state.players[pid];
+  if (!p) return null;
+  const s = sideSign(p.team);
+  const b = state.ball;
+  let lx, lz;
+  if (pid === state.serverId && (state.phase === 'serve' || state.phase === 'toss')) { lx = p.aimLx * 3.6; lz = 5.3 + p.aimLz * 3.2; if (state.cfg.beach) [lx, lz] = beachServeAim(p, true, lx, lz); }
+  else if (p.air && state.phase === 'rally') {
+    const a0 = spikeAimLocal(p.aimLx, p.aimLz, toLocal(p.team, b.x, b.z).lx);
+    lx = a0.lx; lz = a0.lz;
+    if (state.cfg.beach) [lx, lz] = beachShotAim(lx, lz, a0.tip);
+  } else return null;
+  return { x: s * lx, z: -s * lz };
+}
+
+// Where a human's spike is aimed (opponent court, hitter's view). Pull down = tip just over the block,
+// neutral = deep cross court, otherwise the stick points at the spot.
+export function spikeAimLocal(sx, sy, ballLx) {
+  if (sy < -0.7 && Math.abs(sx) < 0.6) return { lx: sx * 3, lz: 1.6, tip: true };
+  if (Math.abs(sx) < 0.2 && Math.abs(sy) < 0.2) return { lx: clamp(-ballLx * 0.6, -3.2, 3.2), lz: 6.6, tip: false };
+  return { lx: sx * 3.6, lz: 3.6 + (sy * 0.5 + 0.5) * 4.2, tip: false };
+}
+
+export const phaseLabel = (state) => ({ pre: 'Get set', serve: 'Serve', toss: 'Serve', rally: 'Rally', dead: 'Point', setbreak: 'Set break', over: 'Final' }[state.phase] || '');
+
+export { makeRng };
+
+// ---------------------------------------------------------------- beach 2v2 (cfg.beach)
+// Two players a side (roster 0 and 1), 8 x 16 m court, no attack line, no libero, no fixed setter:
+// whoever doesn't take the first touch sets and the passer attacks. The block counts as a touch.
+// state.rot[team] % 2 says which partner serves; afterPoint moves it on each side-out, so the
+// partners take turns serving. BEACH_PAIR is the pair each team plays with.
+export const BEACH_PAIR = [0, 1];
+export const BEACH_LANES = {
+  BL: { name: 'Left', hit: [-2.6, 1.0], start: [-3.0, 4.2], tempo: 1.2 },
+  BM: { name: 'Middle', hit: [0, 1.0], start: [0, 4.4], tempo: 1.2 },
+  BR: { name: 'Right', hit: [2.6, 1.0], start: [3.0, 4.2], tempo: 1.2 },
+};
+const BEACH_PASS = [0.3, 2.4];
+
+function beachLineup(state, team) {
+  const k = state.rot[team] % 2;
+  return [BEACH_PAIR[k], BEACH_PAIR[1 - k]]; // [server, partner]
+}
+
+function placeBeach(state) {
+  for (let team = 0; team < 2; team++) {
+    const lu = beachLineup(state, team);
+    for (const p of teamPlayers(state, team)) {
+      const slot = lu.indexOf(p.ri);
+      p.onCourt = slot >= 0; p.slot = slot;
+      if (!p.onCourt) { p.tx = -7.2; p.tz = sideSign(team) * 4.5; }
+    }
+  }
+}
+
+// The net player: roster 1, unless roster 1 served this rally (then the partner blocks).
+function beachBlocker(state, team) {
+  const r1 = team * 7 + BEACH_PAIR[1];
+  if (state.serving === team && state.serverId === r1) return team * 7 + BEACH_PAIR[0];
+  return r1;
+}
+
+function beachFormation(state, p) {
+  const team = p.team;
+  const pre = state.phase === 'pre' || state.phase === 'serve' || state.phase === 'toss';
+  if (pre && p.id === state.serverId) return serveSpot(state, team);
+  const left = p.ri === BEACH_PAIR[1];
+  let l;
+  if (pre && state.serving !== team) l = [left ? -1.9 : 1.9, 5.3];      // receive: split the court side by side
+  else if (pre) l = [left ? -0.5 : 0.5, 1.5];                          // server's partner waits at the net
+  else l = beachBlocker(state, team) === p.id ? [0, 1.2] : [0, 5.4];
+  return toWorld(team, l[0], l[1]);
+}
+
+// assignNext: a player in the air can't take the ball, and the blocker leaves digs to the defender.
+function beachPickBias(state, p, touchNo) {
+  let sc = 0;
+  if (p.air) sc += 0.6;
+  if (touchNo === 1 && p.blocking) sc += 0.3;
+  return sc;
+}
+
+// Setter's stick: left / right pick the side, up or down the middle; centred = set the hitter's side.
+function beachLane(sx, sy) {
+  if (Math.abs(sx) >= Math.abs(sy)) return sx < 0 ? 'BL' : 'BR';
+  return 'BM';
+}
+
+function beachServeAim(p, human, lx, lz) {
+  if (human) return [p.aimLx * 3.2, 4.6 + p.aimLz * 2.8];
+  return [lx * 0.86, lz * 0.86];
+}
+
+// Shots in hitter-view local coords (lx from the hitter's view, lz from the net on the far side).
+// Bots often look at the defence and hit to the open spot (line, angle, cut shot or deep middle).
+function beachShotAim(lx, lz, tip, state, p, human, rng) {
+  if (tip) return [lx * 0.9, lz];
+  if (human || !state || rng() > 0.45) return [lx * 0.9, lz * 0.9];
+  const s = sideSign(p.team);
+  const bl = toLocal(p.team, state.ball.x, state.ball.z).lx;
+  const out = Math.sign(bl || 1);
+  const cands = [[bl * 0.9, 6.4], [-bl * 0.8, 6.0], [-out * 3.0, 2.4], [0, 6.9], [bl * 0.4, 4.0]];
+  const opp = onCourt(state, 1 - p.team);
+  let best = cands[0], bd = -1;
+  for (const c of cands) {
+    const wx = s * c[0], wz = -s * c[1];
+    let d = 1e9;
+    for (const o of opp) d = Math.min(d, hyp(o.x - wx, o.z - wz));
+    if (d > bd) { bd = d; best = c; }
+  }
+  return best;
+}
+
+// A high set to the partner, on the side they passed from (or where the human setter pushed the stick).
+function beachChooseSet(state, setter, q, rng, laneWanted) {
+  const team = setter.team;
+  const hitter = onCourt(state, team).find((p) => p.id !== setter.id);
+  if (!hitter) return null;
+  if (isHuman(state, hitter) && hitter.air) {
+    const tPeak = Math.max(0.2, hitter.vy / G);
+    const hp = handPoint(hitter, 0.3);
+    const at = { x: hp.x + hitter.vx * tPeak, y: hp.y + hitter.vy * tPeak - 0.5 * G * tPeak * tPeak - 0.05, z: hp.z + hitter.vz * tPeak };
+    if (tPeak >= 0.2) return { hitter: hitter.id, lane: 'BM', to: at, T: tPeak };
+  }
+  let lane = laneWanted && BEACH_LANES[laneWanted] ? laneWanted : null;
+  if (!lane) {
+    const hl = toLocal(team, hitter.x, hitter.z).lx;
+    lane = hl < -1.1 ? 'BL' : hl > 1.1 ? 'BR' : 'BM';
+  }
+  const L = BEACH_LANES[lane];
+  const hitY = hitter.reach + hitter.jumpMax * 0.95 + 0.1;
+  const err = (1 - q) * (isHuman(state, setter) ? 2.0 : 1.2);
+  const a = rng() * Math.PI * 2;
+  const w = toWorld(team, L.hit[0] + Math.cos(a) * err, L.hit[1] + Math.abs(Math.sin(a)) * err * 0.7);
+  let T = L.tempo + (1 - q) * 0.15;
+  if (isHuman(state, hitter) && !hitter.air) T += 0.08;
+  return { hitter: hitter.id, lane, to: { x: w.x, y: hitY, z: w.z }, T };
+}
+
+// Bot movement in beach (aiThink): returns a world target, or null after starting a block jump.
+function beachMove(state, p, team, n, setInfo, oppSet, rng) {
+  const b = state.ball;
+  const loc = (lx, lz) => toWorld(team, lx, lz);
+  const me = toLocal(team, p.x, p.z);
+  const blocker = beachBlocker(state, team) === p.id;
+  const base = () => loc(0, blocker ? 1.2 : 5.4);
+  p.blocking = false;
+  if (n && n.team === team) {
+    if (n.kind === 'leave' || n.pid < 0) return base();
+    // first touch is the partner's: get under the pass to set it
+    if (n.touchNo === 1) return loc(BEACH_PASS[0], BEACH_PASS[1] + 0.4);
+    // partner sets: get back for an approach on the side you are on
+    if (n.touchNo === 2) return loc(clamp(me.lx, -3, 3), clamp(me.lz, 3.4, 5.6));
+    // partner attacks: cover them
+    const h = state.players[n.pid];
+    const hl = toLocal(team, h.x, h.z);
+    return loc(clamp(hl.lx * 0.4, -2.5, 2.5), 3.8);
+  }
+  if (oppSet) {
+    const hit = toLocal(team, oppSet.hx, oppSet.hz);
+    // each attack the blocker takes away either the line or the angle; the defender covers the other
+    const lineBlock = Math.floor(oppSet.hitAt * 7.3) % 2 === 0;
+    const out = Math.sign(hit.lx || 1);
+    if (blocker && hit.lz > -1.8) {
+      const tgt = loc(clamp(hit.lx + out * (lineBlock ? 0.3 : -0.3), -3.6, 3.6), 0.42);
+      p.blocking = true;
+      if (!isHuman(state, p)) {
+        const tJump = oppSet.hitAt - 0.33 + (rng() - 0.5) * 0.12 * (1.2 - skill(p.r.block));
+        if (state.t >= tJump && state.t < oppSet.hitAt + 0.1 && hyp(tgt.x - p.x, tgt.z - p.z) < 1.2) { startJump(state, p, 0.95); setAnim(p, 'block'); return null; }
+      }
+      return tgt;
+    }
+    return lineBlock ? loc(clamp(-hit.lx * 0.5, -2.6, 2.6), 5.2) : loc(clamp(hit.lx * 0.85, -3.2, 3.2), 5.4);
+  }
+  const bl = toLocal(team, b.x, b.z);
+  if (bl.lz < 0) {
+    // ball on their side: the blocker waits at the net while they build an attack, drops off for a free ball
+    if (blocker) return b.touchTeam === 1 - team && b.touches >= 2 ? loc(0, 3.0) : loc(clamp(bl.lx * 0.3, -1.5, 1.5), 1.0);
+    return loc(clamp(bl.lx * 0.3, -1.5, 1.5), 5.4);
+  }
+  return base();
+}

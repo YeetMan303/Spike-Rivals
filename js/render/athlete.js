@@ -1,0 +1,857 @@
+// Spikeline Volleyball renderer: one animated athlete built from primitives.
+//
+// Skeleton (model faces -z at rotation.y = 0; character's right hand is +x):
+//   root (x, y, z, rotation.y = face)
+//    body (scale = height / BASE_H)
+//     skinned mesh
+//      pelvis ............ shorts
+//       hipL / hipR ....... thigh (shorts leg + skin)
+//        kneeL / kneeR .... shin (knee pad, sock, shoe) + foot marker
+//       spine ............. torso mesh (jersey canvas texture, a child of the bone)
+//        neck ............. head (neck, head, ears, hair, headband)
+//        shL / shR ........ upper arm (deltoid, sleeve, arm)
+//         elL / elR ....... forearm + hand marker
+//
+// All segments except the torso are merged into ONE rigidly skinned mesh
+// (each vertex follows exactly one bone) with vertex colours and a material
+// shared by every athlete, so an athlete costs two draw calls (+2 for shadows).
+//
+// Rotation conventions used by the poses (radians):
+//   hipX / shX  > 0 swings the limb forward (-z); shX = PI is straight up.
+//   knee  > 0   bends the shin backward.   elbow > 0 bends the forearm forward.
+//   shRZ  > 0 / shLZ < 0 raise the arm out to the side (abduction).
+//   hipRZ > 0 / hipLZ < 0 spread the legs.
+//   spineRX < 0 leans forward; spineRY > 0 turns the right shoulder forward.
+//   neckRX > 0 looks up; neckRY > 0 looks to the player's left.
+
+import * as THREE from '../../lib/three.module.min.js';
+import { mat, mergeParts } from './geo.js';
+import { jerseyTexture } from './textures.js';
+
+/** Skin tones 0..5, light to deep (same values as the team builder). */
+export const SKIN_TONES = ['#f6d7c3', '#e8b896', '#d29a6e', '#a86e45', '#7a4b2c', '#4f2f1c'];
+
+export const BASE_H = 1.855; // model height at scale 1 (top of head)
+const HIP_Y = 0.97;          // pelvis centre above the soles
+const THIGH = 0.46;
+const SHIN = 0.48;           // knee to sole
+const UPPER = 0.33;
+const FORE = 0.43;           // elbow to fingertips (hand marker)
+
+/** Animation names this module understands (anything else falls back to idle). */
+export const ANIMS = ['idle', 'ready', 'walk', 'run', 'pass', 'set', 'approach', 'jump', 'spike',
+  'block', 'toss', 'serve', 'dive', 'celebrate', 'sad', 'bench'];
+
+const KEYS = ['pelvisY', 'pelvisRX', 'lift', 'spineRX', 'spineRY', 'spineRZ', 'neckRX', 'neckRY',
+  'hipLX', 'hipLZ', 'hipRX', 'hipRZ', 'kneeL', 'kneeR', 'shLX', 'shLZ', 'shRX', 'shRZ', 'elL', 'elR'];
+
+// ---------------------------------------------------------------------------
+// Math helpers
+// ---------------------------------------------------------------------------
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const lerp = (a, b, t) => a + (b - a) * t;
+const sstep = (a, b, x) => {
+  const t = clamp((x - a) / (b - a), 0, 1);
+  return t * t * (3 - 2 * t);
+};
+const easeOut = (t) => 1 - (1 - t) * (1 - t);
+const TAU = Math.PI * 2;
+const wrapAngle = (a) => {
+  while (a > Math.PI) a -= TAU;
+  while (a < -Math.PI) a += TAU;
+  return a;
+};
+
+// ---------------------------------------------------------------------------
+// Poses
+// ---------------------------------------------------------------------------
+function neutral(o) {
+  for (const k of KEYS) o[k] = 0;
+  o.hipLX = o.hipRX = 0.04;
+  o.kneeL = o.kneeR = 0.08;
+  o.hipLZ = -0.05;
+  o.hipRZ = 0.05;
+  o.shLX = o.shRX = 0.08;
+  o.shLZ = -0.12;
+  o.shRZ = 0.12;
+  o.elL = o.elR = 0.2;
+  return o;
+}
+
+/** Bend both legs with the feet staying under the hips (q = hip flexion). */
+function crouch(o, q) {
+  o.hipLX = o.hipRX = q;
+  o.kneeL = o.kneeR = 1.9 * q;
+  o.spineRX = -0.5 * q;
+  o.neckRX = 0.35 * q;
+}
+
+/**
+ * Leg / arm cycle for walking, running, shuffling and backpedalling.
+ * a.phase drives it; a.wf (-1..1) is the forward share of the movement,
+ * a.wl (-1..1) the sideways share (positive = to the player's right).
+ */
+function locomotion(o, a, amp, arms) {
+  const s = Math.sin(a.phase);
+  const c = Math.cos(a.phase);
+  const fw = a.wf;
+  const sg = fw >= 0 ? 1 : -1;
+  const af = Math.abs(fw);
+  const al = Math.abs(a.wl);
+  o.hipLX += amp * 0.85 * s * fw;
+  o.hipRX -= amp * 0.85 * s * fw;
+  o.kneeL += af * amp * (0.25 + 1.05 * Math.max(0, sg * c));
+  o.kneeR += af * amp * (0.25 + 1.05 * Math.max(0, -sg * c));
+  // side shuffle: legs open and close
+  o.hipRZ += a.wl * amp * (0.05 + 0.3 * (0.5 + 0.5 * s));
+  o.hipLZ += a.wl * amp * (-0.05 + 0.3 * (0.5 - 0.5 * s));
+  o.kneeL += al * amp * 0.35;
+  o.kneeR += al * amp * 0.35;
+  if (arms) {
+    o.shLX += -amp * 0.9 * s * fw;
+    o.shRX += amp * 0.9 * s * fw;
+    o.elL += amp * 1.0 * af;
+    o.elR += amp * 1.0 * af;
+    o.spineRY += 0.14 * amp * s * fw;
+  }
+  o.spineRX -= 0.22 * amp * Math.max(0, fw);
+  o.lift += 0.025 * amp * af * Math.abs(c);
+}
+
+/** Overhead arm swing shared by spike and serve. k = 0 cocked .. 1 follow-through. */
+function swingArms(o, k) {
+  const hit = clamp(k / 0.55, 0, 1);          // 0..0.55: whip up to contact
+  const fol = clamp((k - 0.55) / 0.45, 0, 1); // 0.55..1: follow through
+  // hitting (right) arm
+  o.shRX = k < 0.55 ? lerp(3.3, 2.85, easeOut(hit)) : lerp(2.85, 0.8, fol);
+  o.shRZ = lerp(0.5, 0.15, sstep(0, 1, k));
+  o.elR = k < 0.55 ? lerp(1.9, 0.05, hit * hit) : 0.05 + 0.25 * fol;
+  // leading (left) arm points at the ball, then pulls down
+  o.shLX = lerp(2.6, 0.55, sstep(0.1, 0.8, k));
+  o.shLZ = lerp(-0.15, -0.3, k);
+  o.elL = lerp(0.25, 1.2, sstep(0.3, 1, k));
+  // trunk: arched and turned, then crunch and turn through
+  o.spineRY = lerp(-0.45, 0.35, sstep(0.1, 0.9, k));
+  o.spineRX = lerp(0.22, -0.45, sstep(0.15, 0.95, k));
+  o.neckRX = 0.45 - 0.35 * k;
+}
+
+const POSES = {
+  idle(o, t, a) {
+    const sw = Math.sin(t * 1.6 + a.seed);
+    o.spineRZ = 0.025 * sw;
+    o.spineRX = -0.02;
+    o.neckRX = 0.03;
+    o.shLX = o.shRX = 0.08 + 0.02 * Math.sin(t * 2.1 + a.seed);
+    o.hipLZ = -0.07;
+    o.hipRZ = 0.07;
+    o.kneeL = 0.08 + 0.04 * Math.max(0, sw);
+    o.kneeR = 0.08 + 0.04 * Math.max(0, -sw);
+  },
+  ready(o, t, a) {
+    crouch(o, 0.62 + 0.05 * Math.sin(t * 7 + a.seed));
+    o.hipLZ = -0.13;
+    o.hipRZ = 0.13;
+    o.spineRX = -0.42;
+    o.neckRX = 0.38;
+    o.shLX = o.shRX = 0.78;
+    o.shLZ = -0.18;
+    o.shRZ = 0.18;
+    o.elL = o.elR = 0.75;
+    if (a.spd > 0.4) locomotion(o, a, clamp(a.spd / 5, 0.25, 0.7), false);
+  },
+  walk(o, t, a) {
+    o.spineRX = -0.03;
+    locomotion(o, a, clamp(0.3 + a.spd * 0.12, 0.3, 0.6), true);
+  },
+  run(o, t, a) {
+    const amp = clamp(0.45 + a.spd * 0.08, 0.5, 1.05);
+    o.spineRX = -0.08;
+    o.elL = o.elR = 0.6;
+    o.neckRX = 0.15;
+    locomotion(o, a, amp, true);
+  },
+  pass(o, t) {
+    crouch(o, 0.85 - 0.3 * sstep(0.15, 0.45, t));
+    o.hipLZ = -0.16;
+    o.hipRZ = 0.16;
+    o.spineRX = -0.55 + 0.15 * sstep(0.15, 0.45, t);
+    o.neckRX = 0.55;
+    const up = 0.18 * sstep(0.06, 0.2, t) - 0.12 * sstep(0.35, 0.7, t);
+    o.shLX = o.shRX = 1.42 + up;
+    o.shLZ = 0.3;   // arms together in front: a platform
+    o.shRZ = -0.3;
+    o.elL = o.elR = 0.03;
+  },
+  set(o, t, a) {
+    const ext = sstep(0.06, 0.2, t);
+    if (a.air) {
+      o.hipLX = o.hipRX = 0.15;
+      o.kneeL = o.kneeR = 0.3;
+    } else {
+      crouch(o, 0.4 * (1 - ext) + 0.05);
+    }
+    o.spineRX = 0.08;
+    o.neckRX = 0.5 - 0.15 * ext;
+    o.shLX = o.shRX = lerp(2.3, 2.78, ext);
+    o.shLZ = lerp(0.1, 0.06, ext);   // slightly inward: hands about a head-width apart
+    o.shRZ = lerp(-0.1, -0.06, ext);
+    o.elL = o.elR = lerp(1.25, 0.1, ext);
+  },
+  approach(o, t, a) {
+    const plant = sstep(0.28, 0.48, t);
+    const saveWf = a.wf;
+    const saveWl = a.wl;
+    a.wf = 1;
+    a.wl = 0;
+    locomotion(o, a, 0.95 * (1 - plant), false);
+    a.wf = saveWf;
+    a.wl = saveWl;
+    const q = 1.0 * plant;
+    o.hipLX = lerp(o.hipLX, q, plant);
+    o.hipRX = lerp(o.hipRX, q * 0.9, plant);
+    o.kneeL = lerp(o.kneeL, 1.9 * q, plant);
+    o.kneeR = lerp(o.kneeR, 1.75 * q, plant);
+    const back = sstep(0.08, 0.45, t);
+    o.shLX = o.shRX = lerp(0.6 + 0.3 * Math.sin(a.phase), -1.25, back);
+    o.shLZ = -0.12;
+    o.shRZ = 0.12;
+    o.elL = o.elR = 0.3 - 0.15 * back;
+    o.spineRX = -0.3 - 0.3 * plant;
+    o.neckRX = 0.45;
+  },
+  jump(o, t) {
+    const up = easeOut(clamp(t / 0.22, 0, 1));
+    o.shLX = o.shRX = lerp(-1.25, 2.85, up);
+    o.shLZ = -0.15;
+    o.shRZ = 0.15;
+    o.elL = o.elR = 0.2;
+    const ext = sstep(0, 0.12, t);
+    const tuck = sstep(0.25, 0.45, t);
+    crouch(o, 1.0 * (1 - ext));
+    o.hipLX += 0.1 + 0.3 * tuck;
+    o.hipRX += 0.1 + 0.25 * tuck;
+    o.kneeL += 0.1 + 0.6 * tuck;
+    o.kneeR += 0.1 + 0.5 * tuck;
+    o.spineRX = lerp(o.spineRX, 0.1, ext);
+    o.neckRX = 0.5;
+  },
+  spike(o, t) {
+    swingArms(o, clamp((t - 0.05) / 0.2, 0, 1));
+    const land = sstep(0.45, 0.7, t);
+    o.hipLX = lerp(0.45, 0.15, land);
+    o.kneeL = lerp(0.85, 0.25, land);
+    o.hipRX = lerp(0.12, 0.15, land);
+    o.kneeR = lerp(0.6, 0.25, land);
+  },
+  serve(o, t, a) {
+    swingArms(o, clamp((t - 0.02) / 0.2, 0, 1));
+    if (a.air) {
+      o.hipLX = 0.4; o.kneeL = 0.8; o.hipRX = 0.1; o.kneeR = 0.5;
+    } else {
+      o.hipLX = 0.3; o.kneeL = 0.25; o.hipRX = -0.2; o.kneeR = 0.25;
+    }
+  },
+  toss(o, t, a) {
+    const up = sstep(0, 0.3, t);
+    const cock = sstep(0.1, 0.5, t);
+    o.shLX = lerp(0.7, 2.8, up);
+    o.elL = lerp(0.6, 0.1, up);
+    o.shLZ = -0.1;
+    o.shRX = lerp(0.3, 3.3, cock);
+    o.shRZ = lerp(0.12, 0.5, cock);
+    o.elR = lerp(0.3, 1.9, cock);
+    o.spineRY = -0.4 * cock;
+    o.spineRX = 0.12 * cock;
+    o.neckRX = 0.15 + 0.5 * up;
+    if (a.air) {
+      o.hipLX = 0.3; o.kneeL = 0.6; o.hipRX = 0.1; o.kneeR = 0.4;
+    } else {
+      o.hipLX = 0.25; o.kneeL = 0.3; o.hipRX = -0.15; o.kneeR = 0.15;
+    }
+  },
+  block(o, t) {
+    const up = sstep(0, 0.16, t);
+    o.shLX = o.shRX = lerp(1.3, 2.95, up);
+    o.shLZ = -lerp(0.1, 0.25, up);
+    o.shRZ = lerp(0.1, 0.25, up);
+    o.elL = o.elR = lerp(0.9, 0.05, up);
+    const ext = sstep(0.02, 0.12, t);
+    crouch(o, 0.7 * (1 - ext));
+    o.kneeL += 0.12;
+    o.kneeR += 0.12;
+    o.spineRX = -0.08;
+    o.neckRX = 0.25;
+  },
+  dive(o, t) {
+    const k = easeOut(clamp(t / 0.25, 0, 1));
+    const flat = sstep(0.3, 0.6, t);
+    o.pelvisY = -0.5 * k - 0.22 * flat;
+    o.pelvisRX = -1.15 * k - 0.25 * flat;
+    o.hipLX = lerp(0.04, 1.9, k);
+    o.kneeL = lerp(0.08, 1.8, k);
+    o.hipRX = lerp(0.04, 0.15, k);
+    o.kneeR = lerp(0.08, 0.25, k);
+    o.spineRX = -0.15 * k;
+    o.neckRX = 0.75 * k;
+    o.shLX = o.shRX = lerp(0.6, 2.75, k);
+    o.shLZ = 0.12;
+    o.shRZ = -0.12;
+    o.elL = o.elR = 0.06;
+  },
+  celebrate(o, t, a) {
+    if (a.variant % 2 === 0) {
+      const hop = Math.abs(Math.sin(t * 5.5));
+      o.lift = 0.2 * hop;
+      o.shLX = o.shRX = 2.9 + 0.15 * Math.sin(t * 11);
+      o.shLZ = -0.45;
+      o.shRZ = 0.45;
+      o.elL = o.elR = 0.25;
+      o.kneeL = o.kneeR = 0.15 + 0.5 * (1 - hop);
+      o.hipLX = o.hipRX = 0.1 + 0.25 * (1 - hop);
+      o.neckRX = 0.3;
+    } else {
+      const pump = Math.max(0, Math.sin(t * 8));
+      crouch(o, 0.35);
+      o.shRX = 2.2 + 0.7 * pump;
+      o.elR = 1.9 - 0.9 * pump;
+      o.shRZ = 0.25;
+      o.shLX = 0.7;
+      o.elL = 1.6;
+      o.shLZ = -0.2;
+      o.spineRX = -0.15;
+      o.neckRX = 0.3;
+    }
+  },
+  sad(o, t) {
+    o.hipLX = o.hipRX = 0.95;
+    o.kneeL = o.kneeR = 0.55;
+    o.hipLZ = -0.1;
+    o.hipRZ = 0.1;
+    o.spineRX = -0.75 + 0.03 * Math.sin(t * 2);
+    o.neckRX = -0.35;
+    o.shLX = o.shRX = 0.85;
+    o.shLZ = -0.08;
+    o.shRZ = 0.08;
+    o.elL = o.elR = 0.15;
+  },
+  bench(o, t, a) {
+    POSES.idle(o, t, a);
+    const v = a.variant % 3;
+    if (v === 0) { // hands behind the back
+      o.shLX = o.shRX = -0.3;
+      o.shLZ = -0.06;
+      o.shRZ = 0.06;
+      o.elL = o.elR = 0.45;
+    } else if (v === 1) { // arms crossed
+      o.shLX = o.shRX = 0.75;
+      o.shLZ = 0.35;
+      o.shRZ = -0.35;
+      o.elL = o.elR = 1.9;
+    } else { // claps now and then
+      const on = Math.sin(t * 0.7 + a.seed) > 0.2;
+      if (on) {
+        o.shLX = o.shRX = 0.85;
+        o.shLZ = 0.42;
+        o.shRZ = -0.42;
+        o.elL = o.elR = 1.3 + 0.25 * Math.sin(t * 14);
+      } else {
+        o.shLX = o.shRX = -0.3;
+        o.elL = o.elR = 0.45;
+      }
+    }
+  },
+};
+
+// how quickly a new animation takes over (seconds)
+const BLEND = { spike: 0.06, serve: 0.06, block: 0.08, jump: 0.08, set: 0.1, pass: 0.1, dive: 0.1,
+  run: 0.18, walk: 0.2, idle: 0.25, bench: 0.3, ready: 0.15 };
+// how much the head turns to follow the ball
+const LOOK = { idle: 1, ready: 1, walk: 0.8, run: 0.6, pass: 1, set: 1, approach: 0.8, jump: 0.9,
+  spike: 0.5, block: 0.8, toss: 0.7, serve: 0.4, dive: 0.3, celebrate: 0, sad: 0, bench: 0.8 };
+
+// ---------------------------------------------------------------------------
+// Geometry for one athlete
+// ---------------------------------------------------------------------------
+const HC = [0, 0.175, 0]; // head centre in the neck frame
+const HR = 0.112;
+
+function hairParts(style, color) {
+  const parts = [];
+  const cap = (rs, theta, tilt, ys = 1.1) => parts.push({
+    geo: new THREE.SphereGeometry(HR * rs, 14, 8, 0, TAU, 0, theta),
+    matrix: mat(HC, [tilt, 0, 0], [0.95, ys, 1.0]),
+    color,
+  });
+  switch (style) {
+    case 'bald':
+      break;
+    case 'buzz':
+      cap(1.035, 1.4, 0.4);
+      break;
+    case 'pony':
+      cap(1.07, 1.55, 0.45);
+      parts.push({ geo: new THREE.SphereGeometry(0.03, 8, 6), matrix: mat([0, 0.2, 0.125]), color });
+      parts.push({ geo: new THREE.CapsuleGeometry(0.032, 0.17, 3, 8), matrix: mat([0, 0.11, 0.16], [-0.35, 0, 0]), color });
+      break;
+    case 'bun':
+      cap(1.07, 1.5, 0.45);
+      parts.push({ geo: new THREE.SphereGeometry(0.056, 10, 8), matrix: mat([0, 0.285, 0.075]), color });
+      break;
+    case 'curly': {
+      cap(1.1, 1.6, 0.4);
+      for (const el of [0.3, 0.85, 1.35]) {
+        const n = el > 1.2 ? 3 : 9;
+        for (let i = 0; i < n; i++) {
+          const az = (i / n) * TAU + el;
+          const front = Math.abs(wrapAngle(az - Math.PI)) < 1.0;
+          if (front && el < 1.0) continue;
+          const r = HR * 1.1;
+          const p = [HC[0] + r * 0.95 * Math.sin(az) * Math.cos(el), HC[1] + r * 1.1 * Math.sin(el),
+            HC[2] + r * Math.cos(az) * Math.cos(el)];
+          parts.push({ geo: new THREE.SphereGeometry(0.042, 7, 5), matrix: mat(p), color });
+        }
+      }
+      break;
+    }
+    case 'long':
+      cap(1.08, 1.65, 0.5);
+      parts.push({
+        geo: new THREE.CylinderGeometry(HR * 1.0, HR * 1.18, 0.27, 12, 1, true, -1.7, 3.4),
+        matrix: mat([0, 0.065, 0.015]),
+        color,
+      });
+      break;
+    case 'mohawk':
+      cap(1.02, 1.35, 0.4);
+      for (const e of [-0.45, 0, 0.45, 0.9, 1.35]) {
+        const m = mat(HC, [e, 0, 0]).multiply(mat([0, HR * 1.12, 0]));
+        parts.push({ geo: new THREE.BoxGeometry(0.03, 0.085, 0.09), matrix: m, color });
+      }
+      break;
+    case 'braids':
+      cap(1.06, 1.55, 0.45);
+      for (let i = -2; i <= 2; i++) {
+        parts.push({
+          geo: new THREE.CapsuleGeometry(0.017, 0.22, 2, 6),
+          matrix: mat([i * 0.035, 0.06, 0.115 - Math.abs(i) * 0.008], [-0.15, 0, 0]),
+          color,
+        });
+      }
+      break;
+    default: // short
+      cap(1.08, 1.5, 0.45);
+      break;
+  }
+  return parts;
+}
+
+/**
+ * Smooth limb by revolving a profile around the bone axis (y). prof: [[radius, y], ...] listed from
+ * the top of the limb (y = 0 at the joint) down; ends with radius 0 so the limb is closed.
+ */
+// level of detail while a body is being built: 1 = full, ~0.65 = 'low' quality (fewer segments)
+let LOD = 1;
+const segs = (n, min = 5) => Math.max(min, Math.round(n * LOD));
+
+function lathe(prof, seg = 12) {
+  seg = segs(seg, 7);
+  const pts = [];
+  for (let i = prof.length - 1; i >= 0; i--) pts.push(new THREE.Vector2(prof[i][0], prof[i][1]));
+  return new THREE.LatheGeometry(pts, seg);
+}
+
+function ellipsoid(rx, ry, rz, w = 12, h = 8) {
+  const g = new THREE.SphereGeometry(1, segs(w), segs(h, 4));
+  g.scale(rx, ry, rz);
+  return g;
+}
+
+/** Torso shaped like a body (hips, waist, chest, sloped shoulders); same UVs as the jersey cylinder. */
+function torsoGeometry() {
+  const H = 0.52;
+  const g = new THREE.CylinderGeometry(1, 1, H, segs(24, 12), segs(10, 6), false, Math.PI / 2, TAU);
+  // radius and depth along the height (t = 0 hem .. 1 shoulders)
+  const R = [[0, 0.17], [0.18, 0.16], [0.32, 0.158], [0.55, 0.182], [0.75, 0.2], [0.88, 0.204], [0.96, 0.192], [1, 0.165]];
+  const D = [[0, 0.64], [0.3, 0.6], [0.7, 0.66], [1, 0.6]];
+  const curve = (tab, t) => {
+    for (let i = 1; i < tab.length; i++) {
+      if (t <= tab[i][0]) {
+        const k = (t - tab[i - 1][0]) / (tab[i][0] - tab[i - 1][0]);
+        const e = k * k * (3 - 2 * k);
+        return tab[i - 1][1] + (tab[i][1] - tab[i - 1][1]) * e;
+      }
+    }
+    return tab[tab.length - 1][1];
+  };
+  const pa = g.attributes.position;
+  for (let i = 0; i < pa.count; i++) {
+    const y = pa.getY(i);
+    const t = clamp((y + H / 2) / H, 0, 1);
+    const r = curve(R, t);
+    // a touch wider across the shoulders than front-to-back
+    const wx = 1 + 0.12 * sstep(0.6, 1, t);
+    pa.setXYZ(i, pa.getX(i) * r * wx, y + H / 2, pa.getZ(i) * r * curve(D, t));
+  }
+  g.computeVertexNormals();
+  return g;
+}
+
+/** Part lists per body segment (each in its joint's frame) + the torso geometry. */
+function buildParts(look, colors) {
+  const skin = colors.skin;
+  const jersey = colors.jersey;
+  const sleeves = look.sleeves || 'short';
+  const bare = !!look.barefoot;
+  const G = {};
+
+  G.pelvis = ([
+    { geo: new THREE.CylinderGeometry(0.168, 0.18, 0.22, 18), matrix: mat([0, -0.02, 0], [0, 0, 0], [1, 1, 0.66]), color: colors.shorts },
+    // waistband
+    { geo: new THREE.CylinderGeometry(0.17, 0.17, 0.03, 18, 1, true), matrix: mat([0, 0.085, 0], [0, 0, 0], [1, 1, 0.66]), color: colors.sole },
+  ]);
+  G.thigh = ([
+    // shorts leg, flared
+    { geo: new THREE.CylinderGeometry(0.098, 0.1, 0.2, 14), matrix: mat([0, -0.07, 0]), color: colors.shorts },
+    { geo: lathe([[0, 0.02], [0.07, 0.0], [0.086, -0.06], [0.087, -0.15], [0.079, -0.27], [0.066, -0.38], [0.056, -0.45], [0.045, -0.49], [0, -0.5]]), color: skin },
+  ]);
+  G.shin = ([
+    // knee pad (rounded, sits on the front of the knee)
+    { geo: ellipsoid(0.066, 0.072, 0.064, 12, 8), matrix: mat([0, -0.015, -0.01]), color: colors.kneepads },
+    // calf with a muscle bulge, slim ankle
+    { geo: lathe([[0, 0.02], [0.05, 0.0], [0.057, -0.06], [0.061, -0.13], [0.054, -0.22], [0.042, -0.31], [0.035, -0.38], [0.033, -0.43], [0, -0.45]]), color: skin },
+  ]);
+  if (bare) {
+    G.shin.push(
+      { geo: ellipsoid(0.045, 0.03, 0.12, 10, 6), matrix: mat([0, -0.45, -0.05]), color: skin },
+      { geo: ellipsoid(0.04, 0.028, 0.05, 8, 5), matrix: mat([0, -0.448, 0.035]), color: skin },
+    );
+  } else {
+    G.shin.push(
+      // sock
+      { geo: new THREE.CylinderGeometry(0.043, 0.04, 0.12, 12), matrix: mat([0, -0.37, 0]), color: '#f4f4f4' },
+      // shoe: rounded upper, toe box, heel counter and a thicker contrasting sole
+      { geo: ellipsoid(0.053, 0.042, 0.125, 14, 8), matrix: mat([0, -0.44, -0.05]), color: '#f2f2f2' },
+      { geo: ellipsoid(0.048, 0.05, 0.05, 10, 6), matrix: mat([0, -0.425, 0.03]), color: '#f2f2f2' },
+      { geo: new THREE.CylinderGeometry(1, 1, 0.024, 16), matrix: mat([0, -0.468, -0.045], [0, 0, 0], [0.058, 1, 0.138]), color: colors.sole },
+      // side stripe in the team accent
+      { geo: ellipsoid(0.055, 0.012, 0.08, 10, 4), matrix: mat([0, -0.445, -0.035]), color: colors.sole },
+    );
+  }
+  G.torso = torsoGeometry();
+
+  const head = [
+    { geo: new THREE.CylinderGeometry(0.05, 0.058, 0.14, 12), matrix: mat([0, 0.03, 0.005]), color: skin },
+    { geo: new THREE.SphereGeometry(HR, segs(20), segs(14)), matrix: mat(HC, [0, 0, 0], [0.92, 1.08, 1.0]), color: skin },
+    // jaw and chin: narrows the lower face
+    { geo: ellipsoid(0.074, 0.06, 0.076, 14, 8), matrix: mat([0, 0.128, -0.03]), color: skin },
+    { geo: new THREE.SphereGeometry(0.026, 8, 6), matrix: mat([-0.102, 0.17, 0.01], [0, 0, 0], [0.5, 1, 0.8]), color: skin },
+    { geo: new THREE.SphereGeometry(0.026, 8, 6), matrix: mat([0.102, 0.17, 0.01], [0, 0, 0], [0.5, 1, 0.8]), color: skin },
+    { geo: ellipsoid(0.013, 0.024, 0.018, 8, 6), matrix: mat([0, 0.162, -0.108], [0.25, 0, 0]), color: skin },
+    // brows: a faint darker line so far-court faces read as faces
+    { geo: ellipsoid(0.06, 0.008, 0.012, 8, 4), matrix: mat([0, 0.198, -0.097], [-0.15, 0, 0]), color: look.hairColor || '#2b1d14' },
+    ...hairParts(look.hair || 'short', look.hairColor || '#2b1d14'),
+  ];
+  if (look.headband) {
+    head.push({
+      geo: new THREE.TorusGeometry(HR * 0.99, 0.015, 6, 20),
+      matrix: mat([0, 0.212, 0.0], [Math.PI / 2 + 0.25, 0, 0], [0.94, 1.08, 1]),
+      color: look.headband,
+    });
+  }
+  G.head = head;
+
+  const armTop = sleeves === 'tank' ? skin : jersey;
+  const upper = [
+    // deltoid: rounds the shoulder into the arm
+    { geo: ellipsoid(0.058, 0.072, 0.058, 12, 8), matrix: mat([0, -0.03, 0]), color: armTop },
+    { geo: lathe([[0, 0.0], [0.05, -0.03], [0.055, -0.09], [0.05, -0.18], [0.045, -0.27], [0.043, -0.33], [0, -0.36]]), color: sleeves === 'long' ? jersey : skin },
+  ];
+  if (sleeves !== 'tank') {
+    upper.push({ geo: new THREE.CylinderGeometry(0.066, 0.06, 0.15, 14), matrix: mat([0, -0.065, 0]), color: jersey });
+  }
+  G.upper = upper;
+  G.fore = ([
+    { geo: lathe([[0, 0.03], [0.044, 0.012], [0.049, -0.04], [0.044, -0.13], [0.035, -0.24], [0.031, -0.28], [0, -0.3]]), color: sleeves === 'long' ? jersey : skin },
+    // hand: palm + fingers block, and a thumb pointing forward
+    { geo: ellipsoid(0.035, 0.05, 0.02, 10, 6), matrix: mat([0, -0.335, -0.004]), color: skin },
+    { geo: ellipsoid(0.031, 0.035, 0.016, 8, 6), matrix: mat([0, -0.392, -0.006]), color: skin },
+    { geo: new THREE.CapsuleGeometry(0.011, 0.032, 2, 6), matrix: mat([0, -0.33, -0.03], [-0.6, 0, 0]), color: skin },
+  ]);
+  if (look.wristband) G.fore.push({ geo: new THREE.CylinderGeometry(0.035, 0.035, 0.04, 10), matrix: mat([0, -0.265, 0]), color: look.wristband });
+  return G;
+}
+
+// ---------------------------------------------------------------------------
+// Athlete
+// ---------------------------------------------------------------------------
+export class Athlete {
+  /**
+   * @param {object} o
+   * @param {object} o.team      team definition
+   * @param {object|null} o.player  roster entry (null for the referee)
+   * @param {boolean} o.libero
+   * @param {THREE.Material} o.bodyMaterial  shared vertex-colour material
+   * @param {number} o.seed       any number, varies idle motion / celebration style
+   * @param {'low'|'high'} [o.detail]  'low': fewer segments (low quality setting)
+   */
+  constructor(o) {
+    const team = o.team || {};
+    const player = o.player || {};
+    const look = player.look || {};
+    const tc = team.colors || {};
+    const libero = !!o.libero;
+    const jerseyCol = libero ? (team.liberoColor || '#ffd60a') : (tc.primary || '#1d3557');
+    const skinIdx = clamp(Math.round(look.skin ?? 2), 0, 5);
+    const colors = {
+      skin: SKIN_TONES[skinIdx],
+      jersey: jerseyCol,
+      shorts: tc.shorts || '#1b1b1b',
+      kneepads: look.kneepads || '#1b1b1b',
+      sole: tc.accent || '#333333',
+    };
+    const height = clamp(Number(look.height) || 1.85, 1.6, 2.2);
+    this.scale = height / BASE_H;
+    this.seed = Number(o.seed) || 0;
+    this.variant = Math.abs(Math.floor(this.seed * 7.31)) % 6;
+
+    LOD = o.detail === 'low' ? 0.62 : 1;
+    const G = buildParts(look, colors);
+    LOD = 1;
+    const bm = o.bodyMaterial;
+    this.jerseyTex = jerseyTexture(team, o.player || null, libero);
+    this.jerseyMat = new THREE.MeshStandardMaterial({ map: this.jerseyTex, roughness: 0.62, metalness: 0, envMapIntensity: 0.6 });
+
+    // --- skeleton (bones are plain Object3Ds, so the poses rotate them directly)
+    const bones = [];
+    const bone = (parent, x, y, z) => {
+      const b = new THREE.Bone();
+      b.position.set(x, y, z);
+      if (parent) parent.add(b);
+      bones.push(b);
+      return b;
+    };
+    const marker = (parent, x, y, z) => {
+      const m = new THREE.Object3D();
+      m.position.set(x, y, z);
+      parent.add(m);
+      return m;
+    };
+    const pelvis = (this.pelvis = bone(null, 0, HIP_Y, 0));
+    const leg = (side) => {
+      const hip = bone(pelvis, side * 0.095, -0.03, 0);
+      const knee = bone(hip, 0, -THIGH, 0);
+      return { hip, knee, foot: marker(knee, 0, -SHIN, -0.03) };
+    };
+    this.legL = leg(-1);
+    this.legR = leg(1);
+    const spine = (this.spine = bone(pelvis, 0, 0.06, 0));
+    const neck = (this.neck = bone(spine, 0, 0.53, 0));
+    neck.rotation.order = 'YXZ';
+    this.headMark = marker(neck, 0, 0.05, 0);
+    const arm = (side) => {
+      const sh = bone(spine, side * 0.215, 0.465, 0);
+      const el = bone(sh, 0, -UPPER, 0);
+      return { sh, el, hand: marker(el, 0, -FORE, 0) };
+    };
+    this.armL = arm(-1);
+    this.armR = arm(1);
+
+    // --- one rigidly skinned mesh for everything but the jersey torso (1 draw call)
+    pelvis.updateMatrixWorld(true); // bind pose, relative to the skinned mesh
+    const parts = [];
+    const addSeg = (list, b) => {
+      const bi = bones.indexOf(b);
+      const bm4 = b.matrixWorld.clone();
+      for (const part of list) {
+        parts.push({ geo: part.geo, color: part.color, skin: bi, matrix: bm4.clone().multiply(part.matrix || new THREE.Matrix4()) });
+      }
+    };
+    addSeg(G.pelvis, pelvis);
+    for (const lg of [this.legL, this.legR]) {
+      addSeg(G.thigh, lg.hip);
+      addSeg(G.shin, lg.knee);
+    }
+    addSeg(G.head, neck);
+    for (const am of [this.armL, this.armR]) {
+      addSeg(G.upper, am.sh);
+      addSeg(G.fore, am.el);
+    }
+    const bodyGeo = mergeParts(parts, { skin: true });
+    for (const part of parts) part.geo.dispose();
+    this.geos = [bodyGeo, G.torso];
+
+    const root = (this.root = new THREE.Group());
+    const body = new THREE.Group();
+    body.scale.setScalar(this.scale);
+    root.add(body);
+    const skinned = new THREE.SkinnedMesh(bodyGeo, bm);
+    skinned.frustumCulled = false; // bones move far from the bind pose (dives, jumps)
+    skinned.add(pelvis);
+    body.add(skinned);
+    root.updateMatrixWorld(true);
+    this.skeleton = new THREE.Skeleton(bones);
+    skinned.bind(this.skeleton);
+
+    const torso = new THREE.Mesh(G.torso, this.jerseyMat);
+    spine.add(torso);
+    this.meshes = [skinned, torso];
+
+    // animation state
+    this.cur = neutral({});
+    this.from = neutral({});
+    this.tgt = neutral({});
+    this.anim = null;
+    this.animT = 0;
+    this.blendT = 1;
+    this.blendDur = 0.15;
+    this.phase = this.seed;
+    this.vx = 0;
+    this.vz = 0;
+    this.wf = 1;
+    this.wl = 0;
+    this.spd = 0;
+    this.air = false;
+    this.lastX = null;
+    this.lastZ = null;
+    this.faceCur = null;
+    this.lookYaw = 0;
+    this.lookPitch = 0;
+    this.pinOffset = 0;
+    this.time = 0;
+  }
+
+  setShadows(on) {
+    for (const m of this.meshes) m.castShadow = on;
+  }
+
+  /**
+   * @param {object} p   state.players[i] (or a fake player for the referee)
+   * @param {number} dt  seconds
+   * @param {object|null} ball state.ball
+   */
+  update(p, dt, ball) {
+    this.time += dt;
+    const x = Number(p.x) || 0;
+    const z = Number(p.z) || 0;
+    const y = Math.max(0, Number(p.y) || 0);
+    const face = Number(p.face) || 0;
+    const root = this.root;
+
+    // facing, smoothed along the short way round
+    if (this.faceCur === null) this.faceCur = face;
+    else this.faceCur = wrapAngle(this.faceCur + wrapAngle(face - this.faceCur) * (1 - Math.exp(-dt * 16)));
+    root.rotation.y = this.faceCur;
+
+    // velocity estimate -> direction of travel relative to facing
+    if (this.lastX !== null && dt > 0) {
+      let vx = (x - this.lastX) / dt;
+      let vz = (z - this.lastZ) / dt;
+      if (Math.hypot(x - this.lastX, z - this.lastZ) > 2.5) { vx = 0; vz = 0; } // teleport
+      const k = 1 - Math.exp(-dt * 10);
+      this.vx += (vx - this.vx) * k;
+      this.vz += (vz - this.vz) * k;
+    }
+    this.lastX = x;
+    this.lastZ = z;
+    const measured = Math.hypot(this.vx, this.vz);
+    this.spd = Number.isFinite(p.speed) ? p.speed : measured;
+    if (measured > 0.3) {
+      const f = this.faceCur;
+      const fx = -Math.sin(f);
+      const fz = -Math.cos(f);
+      const rx = Math.cos(f);
+      const rz = -Math.sin(f);
+      this.wf = (this.vx * fx + this.vz * fz) / measured;
+      this.wl = (this.vx * rx + this.vz * rz) / measured;
+    } else {
+      this.wf = 1;
+      this.wl = 0;
+    }
+    this.air = p.grounded ? false : y > 0.03;
+
+    // animation selection and blending
+    let anim = 'idle';
+    if (POSES[p.anim]) anim = p.anim;
+    else if (p.onCourt === false) anim = 'bench';
+    const t = Number.isFinite(p.animT) ? p.animT : this.animT + dt;
+    if (anim !== this.anim || t < this.animT - 0.05) {
+      for (const k of KEYS) this.from[k] = this.cur[k];
+      this.blendT = 0;
+      this.blendDur = BLEND[anim] ?? 0.12;
+      this.anim = anim;
+    }
+    this.animT = t;
+    this.blendT += dt;
+
+    let freq = 0;
+    if (anim === 'walk') freq = 0.7 + 0.35 * this.spd;
+    else if (anim === 'run') freq = 0.9 + 0.17 * this.spd;
+    else if (anim === 'approach') freq = 2.3;
+    else if (anim === 'ready') freq = 1.4 + 0.2 * this.spd;
+    this.phase = (this.phase + dt * TAU * freq) % (TAU * 1000);
+
+    const o = neutral(this.tgt);
+    POSES[anim](o, t, this);
+    const w = sstep(0, 1, clamp(this.blendT / this.blendDur, 0, 1));
+    const cur = this.cur;
+    for (const k of KEYS) cur[k] = this.from[k] + (o[k] - this.from[k]) * w;
+
+    // head follows the ball
+    let yaw = 0;
+    let pitch = 0;
+    const lw = LOOK[anim] ?? 0.8;
+    if (ball && ball.visible !== false && lw > 0) {
+      const dx = (Number(ball.x) || 0) - x;
+      const dz = (Number(ball.z) || 0) - z;
+      const c = Math.cos(this.faceCur);
+      const s = Math.sin(this.faceCur);
+      const lx = dx * c - dz * s;
+      const lz = dx * s + dz * c;
+      yaw = clamp(Math.atan2(-lx, -lz), -1.1, 1.1) * lw;
+      const dh = Math.hypot(dx, dz);
+      pitch = clamp(Math.atan2((Number(ball.y) || 0) - (y + 1.7 * this.scale), Math.max(0.3, dh)), -0.6, 0.9) * lw;
+      if (Math.abs(Math.atan2(-lx, -lz)) > 2.2) { yaw *= 0.3; pitch *= 0.3; } // ball behind: don't twist
+    }
+    const kl = 1 - Math.exp(-dt * 8);
+    this.lookYaw += (yaw - this.lookYaw) * kl;
+    this.lookPitch += (pitch - this.lookPitch) * kl;
+
+    // apply joints
+    this.pelvis.position.y = HIP_Y + cur.pelvisY;
+    this.pelvis.rotation.x = cur.pelvisRX;
+    this.spine.rotation.set(cur.spineRX, cur.spineRY, cur.spineRZ);
+    this.neck.rotation.set(cur.neckRX + this.lookPitch * 0.7, cur.neckRY + this.lookYaw * 0.8, 0);
+    this.legL.hip.rotation.set(cur.hipLX, 0, cur.hipLZ);
+    this.legR.hip.rotation.set(cur.hipRX, 0, cur.hipRZ);
+    this.legL.knee.rotation.x = -cur.kneeL;
+    this.legR.knee.rotation.x = -cur.kneeR;
+    this.armL.sh.rotation.set(cur.shLX, 0, cur.shLZ);
+    this.armR.sh.rotation.set(cur.shRX, 0, cur.shRZ);
+    this.armL.el.rotation.x = cur.elL;
+    this.armR.el.rotation.x = cur.elR;
+
+    // keep the feet on the floor (or at least nothing below it)
+    root.position.set(x, y, z);
+    root.updateMatrixWorld(true);
+    const fy = (o3) => o3.matrixWorld.elements[13] - y;
+    if (anim === 'dive') {
+      const low = Math.min(fy(this.legL.foot), fy(this.legR.foot), fy(this.legL.knee), fy(this.legR.knee),
+        fy(this.armL.hand), fy(this.armR.hand), fy(this.headMark) - 0.12 * this.scale);
+      this.pinOffset = Math.max(0, 0.02 - low);
+    } else if (!this.air) {
+      this.pinOffset = -Math.min(fy(this.legL.foot), fy(this.legR.foot));
+    } else {
+      this.pinOffset *= Math.exp(-dt * 12);
+    }
+    root.position.y = y + this.pinOffset + cur.lift * this.scale;
+  }
+
+  dispose() {
+    for (const g of this.geos) g.dispose();
+    this.skeleton.dispose();
+    this.jerseyTex.dispose();
+    this.jerseyMat.dispose();
+    if (this.root.parent) this.root.parent.remove(this.root);
+  }
+}
