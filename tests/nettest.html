@@ -11,7 +11,7 @@ const code = 'vb-t' + Math.random().toString(36).slice(2, 6);
 try {
   log('host: claiming ' + code);
   const h = await ns.join(code, { hub: true }); log('host: ready as ' + h.myId + ' via ' + h.url);
-  log('guest: joining');
+  await h.presence({ v: 1, host: 1, n: 'H' }); log('guest: joining');
   const g = await ns.join(code, { hub: false }); log('guest: ready as ' + g.myId);
   await h.presence({ v: 1, host: 1, n: 'H' }); await g.presence({ v: 1, n: 'G' });
   await new Promise((r) => setTimeout(r, 1500));
