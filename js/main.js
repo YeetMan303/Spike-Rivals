@@ -551,7 +551,7 @@ async function goOnline(code, asHost) {
   body.appendChild(el('p', 'dim', 'Connecting to the room…'));
   show(p);
   let nr;
-  try { nr = room.kind === 'peer' ? await room.join(roomName(code), { hub: asHost }) : await room.join(roomName(code)); } catch (e) { toast(room.kind === 'peer' && e?.message ? e.message : 'Could not join the room: ' + (e?.code || 'error')); onlineMenu(); return; }
+  try { nr = room.kind === 'relay' ? await room.join(roomName(code), { hub: asHost }) : await room.join(roomName(code)); } catch (e) { if (!p.isConnected) return; toast(room.kind === 'relay' && e?.message ? e.message : 'Could not join the room: ' + (e?.code || 'error')); onlineMenu(); return; }
   net = {
     room, nr, code, host: asHost, myPeer: null, offs: [], hostPeer: null,
     me: { v: 1, nm: S.name || 'Player', sd: asHost ? 0 : 1, md: 'lock', ps: 'OH', tm: S.myTeam, host: asHost ? 1 : 0, jt: Date.now() },

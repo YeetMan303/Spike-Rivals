@@ -19,10 +19,10 @@ export function getRoom(timeoutMs = 20000) {
   if (roomPromise) return roomPromise;
   roomPromise = new Promise((resolve) => {
     const c = typeof window !== 'undefined' ? window.claude : null;
-    // On a normal website (not inside claude.ai) phones connect over WebRTC instead: see peerroom.js.
+    // On a normal website (not inside claude.ai) phones connect through a public relay instead: see relayroom.js.
     if (!c || typeof c.use !== 'function') {
-      if (typeof window === 'undefined' || typeof RTCPeerConnection === 'undefined') { resolve(null); return; }
-      import('./peerroom.js').then((m) => resolve(m.createPeerRoomNamespace())).catch(() => resolve(null));
+      if (typeof window === 'undefined' || typeof WebSocket === 'undefined') { resolve(null); return; }
+      import('./relayroom.js').then((m) => resolve(m.createRelayRoomNamespace())).catch(() => resolve(null));
       return;
     }
     let done = false;

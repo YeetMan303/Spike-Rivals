@@ -3,14 +3,14 @@
 <body style="font:16px system-ui;padding:16px;background:#111;color:#eee">
 <h3>Spikeline online check</h3><pre id="o" style="white-space:pre-wrap"></pre>
 <script type="module">
-import { createPeerRoomNamespace } from '../js/net/peerroom.js';
+import { createRelayRoomNamespace } from '../js/net/relayroom.js';
 const o = document.getElementById('o'); const t0 = performance.now();
 const log = (s) => { o.textContent += ((performance.now() - t0) / 1000).toFixed(1) + 's  ' + s + '\n'; };
-const ns = createPeerRoomNamespace({ timeout: 15000 });
+const b = new URLSearchParams(location.search).get('b'); const ns = createRelayRoomNamespace(b ? { brokers: [b] } : {});
 const code = 'vb-t' + Math.random().toString(36).slice(2, 6);
 try {
   log('host: claiming ' + code);
-  const h = await ns.join(code, { hub: true }); log('host: ready as ' + h.myId);
+  const h = await ns.join(code, { hub: true }); log('host: ready as ' + h.myId + ' via ' + h.url);
   log('guest: joining');
   const g = await ns.join(code, { hub: false }); log('guest: ready as ' + g.myId);
   await h.presence({ v: 1, host: 1, n: 'H' }); await g.presence({ v: 1, n: 'G' });
@@ -19,6 +19,11 @@ try {
   log('guest sees: ' + JSON.stringify(g.peers().map((p) => [p.peer, p.presence])));
   const ok = h.peers().length === 2 && g.peers().length === 2;
   log(ok ? 'RESULT: OK' : 'RESULT: FAIL (presence not shared)');
+  let got = 0, lat = []; g.onPeers(() => { const hp = g.peers().find((p) => p.presence && p.presence.host === 1); if (hp && hp.presence.t && hp.presence.t !== g._lt) { g._lt = hp.presence.t; got++; lat.push(Date.now() - hp.presence.t); } });
+  const pad = 'x'.repeat(1700);
+  for (let i = 0; i < 100; i++) { await h.presence({ t: Date.now(), pad }); await new Promise((r) => setTimeout(r, 40)); }
+  await new Promise((r) => setTimeout(r, 1500)); lat.sort((a, b) => a - b);
+  log('stream: guest got ' + got + ' of ~100 updates, median delay ' + lat[lat.length >> 1] + ' ms, worst ' + lat[lat.length - 1] + ' ms');
   const bad = await ns.join('vb-nobody' + Date.now(), { hub: false }).then(() => 'joined?!', (e) => e.message); log('bad code: ' + bad);
   h.leave(); g.leave();
 } catch (e) { log('RESULT: ERROR ' + (e.code || '') + ' ' + (e.message || e)); }
