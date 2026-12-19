@@ -9,7 +9,7 @@ An original 3D volleyball game for phones, played in the browser.
 - Online play: one phone taps **Host a game** and shares the 4-letter code; friends tap **Join** and type it.
 
 It is a static site with no build step: host this folder anywhere (GitHub Pages from the `main` branch root works as is) and open `index.html`.
-On a normal website, phones connect to each other with WebRTC through PeerJS (`lib/peerjs.min.js`, MIT licence).
+On a normal website, phones connect through a free public MQTT relay over a secure WebSocket (see `js/net/relayroom.js`); `tests/nettest.html` checks it.
 Inside claude.ai it uses the page's room instead.
 
 Tests (Node 20+): `node tests/teams.test.mjs`, `node tests/netsync.test.mjs 0.1 S`, `node tools/botmatch.mjs 2 1`.
