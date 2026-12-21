@@ -610,7 +610,7 @@ export class Athlete {
       kneepads: look.kneepads || '#1b1b1b',
       sole: tc.accent || '#333333',
     };
-    const height = clamp(Number(look.height) || 1.85, 1.6, 2.2);
+    const height = clamp(Number(look.height) || 1.85, 1.55, 2.2);
     this.scale = height / BASE_H;
     this.seed = Number(o.seed) || 0;
     this.variant = Math.abs(Math.floor(this.seed * 7.31)) % 6;

@@ -55,6 +55,9 @@ export const RATING_MAX = 10;
 export const MAX_PLAYER_POINTS = 52;
 export const HEIGHT_MIN = 1.70;
 export const HEIGHT_MAX = 2.10;
+export const teamDivision = (value) => value === 'girls' ? 'girls' : 'boys';
+export const heightBounds = (division) => division === 'girls' ? [1.55, 1.97] : [HEIGHT_MIN, HEIGHT_MAX];
+const GIRLS_HEIGHT_OFFSET = 0.14;
 
 export const STORAGE_KEY = 'spikeline.teams.v1';
 
@@ -131,7 +134,7 @@ export function newTeamId(rng = Math.random) {
 }
 
 export function isPresetId(id) {
-  return PRESET_TEAMS.some((t) => t.id === id);
+  return PRESET_TEAMS.some((t) => t.id === id) || GIRLS_TEAMS.some((t) => t.id === id);
 }
 
 function ratingTotal(r) {
@@ -266,7 +269,28 @@ export const PRESET_TEAMS = [
       P('N. Ortega', 1, 'L', [6, 9, 7, 3, 2, 4, 9], L(2, 'pony', '#1b1b1b', 1.77, '#9d0208', 'long', '#9d0208')),
     ],
   },
-];
+].map((t) => ({ ...t, division: 'boys' }));
+
+export const GIRLS_TEAMS = [
+  ['raptors', 'Summit Raptors', 'RAP', ['Maya Chen', 'Ada Okafor', 'Lena Morales', 'Jade Brooks', 'Aiko Tanaka', 'Farah Malik', 'Bea Santos']],
+  ['comets', 'Metro Comets', 'COM', ['Camila Reyes', 'Sofia Park', 'Tess Morgan', 'Amara Bello', 'Priya Shah', 'Hana Kim', 'Rhea Patel']],
+  ['sting', 'Desert Sting', 'STG', ['Nadia Ali', 'Greta Bauer', 'Elena Silva', 'Zuri Cole', 'Vera Novak', 'Noor Haddad', 'Ines Costa']],
+  ['breakers', 'Pacific Breakers', 'BRK', ['Leila Hassan', 'Yara Cruz', 'Uma Rao', 'Mika Ito', 'Sami Nguyen', 'Quinn Hill', 'Nia Davis']],
+].map(([id, name, abbr, names], i) => ({
+  ...cloneTeam(PRESET_TEAMS[i + 4]),
+  id: 'p_g_' + id, name, abbr, division: 'girls',
+  roster: PRESET_TEAMS[i + 4].roster.map((p, j) => ({
+    ...cloneTeam(p), name: names[j], look: { ...p.look, height: Math.round((p.look.height - GIRLS_HEIGHT_OFFSET) * 100) / 100 },
+  })),
+}));
+
+export function changeTeamDivision(team, division) {
+  const next = teamDivision(division);
+  if (next === teamDivision(team.division)) return team;
+  const offset = next === 'girls' ? -GIRLS_HEIGHT_OFFSET : GIRLS_HEIGHT_OFFSET;
+  const roster = team.roster.map((p) => ({ ...p, look: { ...p.look, height: p.look.height + offset } }));
+  return validateTeam({ ...team, division: next, roster });
+}
 
 // ---------------------------------------------------------------------------
 // Name pools and random generators
@@ -329,7 +353,7 @@ export function randomName(rng = Math.random) {
  * Random player for a position code ("S"|"OH"|"MB"|"OPP"|"L").
  * Ratings follow the position template with random tweaks; total 38..50.
  */
-export function randomPlayer(pos = 'OH', rng = Math.random) {
+export function randomPlayer(pos = 'OH', rng = Math.random, division) {
   if (!POS_BASE[pos]) pos = 'OH';
   const ratings = {};
   RATING_KEYS.forEach((k, i) => {
@@ -351,7 +375,7 @@ export function randomPlayer(pos = 'OH', rng = Math.random) {
     if (ratings[k] < 8) ratings[k]++;
   }
   const [hLo, hHi] = POS_HEIGHT[pos];
-  const height = Math.round((hLo + rng() * (hHi - hLo)) * 100) / 100;
+  const height = Math.round((hLo + rng() * (hHi - hLo) - (division === 'girls' ? GIRLS_HEIGHT_OFFSET : 0)) * 100) / 100;
   const hairColor = rng() < 0.08 ? pick(HAIR_COLORS.slice(8), rng) : pick(HAIR_COLORS.slice(0, 8), rng);
   const look = {
     skin: randInt(0, 5, rng),
@@ -425,16 +449,18 @@ export function fixRatings(r) {
   return out;
 }
 
-function fixLook(l, pos) {
+function fixLook(l, pos, division) {
   l = l && typeof l === 'object' ? l : {};
   const skin = Math.round(Number(l.skin));
   const h = Number(l.height);
   const [hLo, hHi] = POS_HEIGHT[pos] || [1.85, 1.95];
+  const [min, max] = heightBounds(division);
+  const fallback = (hLo + hHi) / 2 - (division === 'girls' ? GIRLS_HEIGHT_OFFSET : 0);
   return {
     skin: Number.isFinite(skin) ? clamp(skin, 0, 5) : 2,
     hair: HAIR_STYLES.includes(l.hair) ? l.hair : 'short',
     hairColor: normalizeHex(l.hairColor) || '#1b1b1b',
-    height: Number.isFinite(h) ? Math.round(clamp(h, HEIGHT_MIN, HEIGHT_MAX) * 100) / 100 : Math.round(((hLo + hHi) / 2) * 100) / 100,
+    height: Math.round(clamp(Number.isFinite(h) ? h : fallback, min, max) * 100) / 100,
     headband: normalizeHex(l.headband),
     sleeves: SLEEVES.includes(l.sleeves) ? l.sleeves : 'short',
     kneepads: normalizeHex(l.kneepads) || '#111111',
@@ -449,6 +475,7 @@ function fixLook(l, pos) {
  */
 export function validateTeam(t) {
   t = t && typeof t === 'object' ? t : {};
+  const division = teamDivision(t.division);
   const name = cleanText(t.name, 24, 'My Team');
   let abbr = typeof t.abbr === 'string' ? t.abbr.toUpperCase().replace(/[^A-Z]/g, '').slice(0, 4) : '';
   if (abbr.length < 2) abbr = name.toUpperCase().replace(/[^A-Z]/g, '').slice(0, 3);
@@ -461,13 +488,13 @@ export function validateTeam(t) {
   const srcRoster = Array.isArray(t.roster) ? t.roster : [];
   const roster = POSITION_SLOTS.map((pos, i) => {
     let p = srcRoster[i];
-    if (!p || typeof p !== 'object') p = randomPlayer(pos, makeRng(1000 + i * 17));
+    if (!p || typeof p !== 'object') p = randomPlayer(pos, makeRng(1000 + i * 17), division);
     const n = Math.round(Number(p.num));
     return {
       name: cleanText(p.name, 18, 'Player ' + (i + 1)),
       num: Number.isFinite(n) && n >= 1 && n <= 99 ? n : 0,
       pos,
-      look: fixLook(p.look, pos),
+      look: fixLook(p.look, pos, division),
       ratings: fixRatings(p.ratings),
     };
   });
@@ -489,6 +516,7 @@ export function validateTeam(t) {
     id: typeof t.id === 'string' && /^[A-Za-z0-9_-]{1,48}$/.test(t.id) ? t.id : newTeamId(),
     name,
     abbr,
+    division,
   };
   const tagline = cleanText(t.tagline, 40, '');
   if (tagline) out.tagline = tagline;
@@ -614,8 +642,9 @@ export function deleteCustomTeam(id) {
 }
 
 /** Presets first, then the user's own teams (all copies, safe to modify). */
-export function allTeams() {
-  return [...PRESET_TEAMS.map(cloneTeam), ...loadCustomTeams()];
+export function allTeams(division) {
+  const list = [...PRESET_TEAMS, ...GIRLS_TEAMS].map(cloneTeam).concat(loadCustomTeams());
+  return division ? list.filter((t) => t.division === division) : list;
 }
 
 /** Find any team (preset or custom) by id; returns a copy or null. */

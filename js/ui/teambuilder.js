@@ -11,8 +11,8 @@
 import {
   POSITION_NAMES, JERSEY_STYLES, JERSEY_STYLE_NAMES, HAIR_STYLES, HAIR_STYLE_NAMES,
   SLEEVES, SKIN_TONES, HAIR_COLORS, PALETTE, RATING_KEYS, RATING_LABELS, RATING_MIN, RATING_MAX,
-  MAX_PLAYER_POINTS, HEIGHT_MIN, HEIGHT_MAX,
-  PRESET_TEAMS, randomPlayer, randomTeam, validateTeam, loadCustomTeams, saveCustomTeam, deleteCustomTeam,
+  MAX_PLAYER_POINTS, HEIGHT_MAX, heightBounds, changeTeamDivision,
+  PRESET_TEAMS, GIRLS_TEAMS, randomPlayer, randomTeam, validateTeam, loadCustomTeams, saveCustomTeam, deleteCustomTeam,
   teamOverall, playerOverall, newTeamId, cloneTeam, contrastRatio, readableOn, normalizeHex, luminance,
 } from '../data/teams.js';
 
@@ -608,8 +608,10 @@ export function openTeamBuilder(container, { onClose } = {}) {
       custom.length
         ? h('div', { class: 'tb-grid' }, custom.map((t) => card(t, false)))
         : h('div', { class: 'tb-empty' }, 'No teams yet. Tap New team, or copy a premade team below and make it yours.'),
-      h('div', { class: 'tb-h2' }, 'Premade teams'),
-      h('div', { class: 'tb-grid' }, PRESET_TEAMS.map((t) => card(t, true))));
+      h('div', { class: 'tb-h2' }, 'Premade boys’ teams'),
+      h('div', { class: 'tb-grid' }, PRESET_TEAMS.map((t) => card(t, true))),
+      h('div', { class: 'tb-h2' }, 'Premade girls’ teams'),
+      h('div', { class: 'tb-grid' }, GIRLS_TEAMS.map((t) => card(t, true))));
 
     setScreen(
       bar(btn('Close', () => { close(); if (onClose) onClose(); }, 'ghost'),
@@ -738,6 +740,11 @@ export function openTeamBuilder(container, { onClose } = {}) {
       class: 'tb-input', type: 'text', maxlength: '40', value: team.tagline || '', autocomplete: 'off', placeholder: 'e.g. Serve tough, play loud',
       oninput: (e) => { team.tagline = e.target.value; },
     });
+    const divisionIn = h('select', {
+      class: 'tb-input', 'aria-label': 'Division',
+      onchange: (e) => { team = changeTeamDivision(team, e.target.value); refresh(); },
+    }, h('option', { value: 'boys' }, 'Boys'), h('option', { value: 'girls' }, 'Girls'));
+    divisionIn.value = team.division;
 
     for (const [slot, label] of COLOR_SLOTS) {
       slotChips[slot] = h('button', { type: 'button', class: 'tb-chip', onclick: () => { colorSlot = slot; refresh(); } },
@@ -770,6 +777,7 @@ export function openTeamBuilder(container, { onClose } = {}) {
         h('div', { class: 'tb-field', style: { flex: '2' } }, h('label', null, 'Team name'), nameIn),
         h('div', { class: 'tb-field', style: { flex: '1', minWidth: '96px' } }, h('label', null, 'Short name'), abbrIn)),
       h('div', { class: 'tb-field' }, h('label', null, 'Motto (optional)'), tagIn),
+      h('div', { class: 'tb-field' }, h('label', null, 'Division'), divisionIn),
 
       h('div', { class: 'tb-h2' }, 'Colours'),
       h('div', { class: 'tb-lbl', style: { marginBottom: '6px' } }, 'Pick a part, then a colour'),
@@ -809,6 +817,7 @@ export function openTeamBuilder(container, { onClose } = {}) {
   // ---------------------------------------------------------------- player editor
   function openPlayer(index) {
     const p = cloneTeam(team.roster[index]);
+    const [heightMin, heightMax] = heightBounds(team.division);
     const portrait = makeCanvas(180, 260, 'tb-portrait');
     const nameLine = h('div', { class: 'tb-big' });
     const subLine = h('div', { class: 'tb-sub' });
@@ -846,7 +855,7 @@ export function openTeamBuilder(container, { onClose } = {}) {
       const ovr = playerOverall(p);
       ovrBox.replaceChildren(h('div', { class: ovrClass(ovr) }, h('small', null, 'OVR'), String(ovr)));
       heightOut.textContent = heightText(p.look.height);
-      heightIn.style.setProperty('--p', ((p.look.height - HEIGHT_MIN) / (HEIGHT_MAX - HEIGHT_MIN)) * 100 + '%');
+      heightIn.style.setProperty('--p', ((p.look.height - heightMin) / (heightMax - heightMin)) * 100 + '%');
       const left = MAX_PLAYER_POINTS - ratingSum(p.ratings);
       budgetLeft.textContent = `Points left: ${left} of ${MAX_PLAYER_POINTS}`;
       budgetLeft.classList.toggle('zero', left <= 0);
@@ -892,8 +901,8 @@ export function openTeamBuilder(container, { onClose } = {}) {
     const hairRow = h('div', { class: 'tb-chips' }, group('hair', HAIR_STYLES.map((s) => [
       h('button', { type: 'button', class: 'tb-chip', onclick: () => { p.look.hair = s; refresh(); } }, HAIR_STYLE_NAMES[s]), s])));
 
-    const heightIn = h('input', { class: 'tb-range', type: 'range', min: String(Math.round(HEIGHT_MIN * 100)),
-      max: String(Math.round(HEIGHT_MAX * 100)), step: '1', value: String(Math.round(p.look.height * 100)),
+    const heightIn = h('input', { class: 'tb-range', type: 'range', min: String(Math.round(heightMin * 100)),
+      max: String(Math.round(heightMax * 100)), step: '1', value: String(Math.round(p.look.height * 100)),
       oninput: (e) => { p.look.height = Number(e.target.value) / 100; refresh(); } });
 
     const teamCols = [...new Set([team.colors.primary, team.colors.secondary, team.colors.accent, '#ffffff', '#111111', '#ef476f', '#00b4d8', '#80b918'])];
@@ -935,7 +944,7 @@ export function openTeamBuilder(container, { onClose } = {}) {
         h('div', { class: 'tb-sub', style: { textAlign: 'left', fontSize: '15px', color: '#fff', fontWeight: '800' } },
           `${POSITION_NAMES[p.pos]} (${p.pos}) · set by roster spot`)),
       btn('🎲 Randomize player', () => {
-        const r = randomPlayer(p.pos);
+        const r = randomPlayer(p.pos, Math.random, team.division);
         r.num = p.num;
         Object.assign(p, r);
         nameIn.value = p.name;

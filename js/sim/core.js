@@ -4,15 +4,19 @@
 export const G = 9.81;
 export const DT = 1 / 60;
 export const BALL_R = 0.105;
-export const COURT = { halfW: 4.5, halfL: 9, netH: 2.43, netBottom: 1.43, attack: 3, antennaH: 0.8 };
+export const netHeight = (division) => division === 'girls' ? 2.24 : 2.43;
+export const COURT = { halfW: 4.5, halfL: 9, netH: netHeight('boys'), netBottom: 1.43, attack: 3, antennaH: 0.8 };
 // Beach 2v2 plays on a smaller court (8 m x 16 m, no attack line). createMatch calls this for every
 // match, so COURT always matches the match being played (one match runs at a time per page).
 // cfg.bigCourt (indoor only): a bigger court, 10.8 m x 21.6 m. The sim keeps its team-local numbers
 // in regulation metres ("logical" units) and toWorld/toLocal stretch them: x by BIG_KX, and z past the
 // first metre from the net by BIG_KZ, so net play (blocks, quick sets, take-offs) stays as it was.
 export const BIG = { kx: 1.2, kz: (10.8 - 1) / 8, near: 1 };
-export function setCourt(beach, big = false) {
+export function setCourt(beach, big = false, division) {
   const b = !beach && !!big;
+  COURT.division = division;
+  COURT.netH = netHeight(division);
+  COURT.netBottom = COURT.netH - 1;
   Object.assign(COURT, beach ? { halfW: 4, halfL: 8, attack: 0, beach: true, big: false }
     : { halfW: b ? 4.5 * BIG.kx : 4.5, halfL: b ? 10.8 : 9, attack: b ? stretchZ(3, true) : 3, beach: false, big: b });
   return COURT;

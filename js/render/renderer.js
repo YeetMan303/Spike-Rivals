@@ -29,6 +29,7 @@ import * as THREE from '../../lib/three.module.min.js';
 import { buildArena, REF_STAND } from './arena.js';
 import { Athlete, ANIMS, SKIN_TONES } from './athlete.js';
 import { createBall, createHelpers, createFx, createPlayerBlobs } from './effects.js';
+import { netHeight } from '../sim/core.js';
 
 export { ANIMS };
 
@@ -565,7 +566,10 @@ export function createRenderer(canvas, opts = {}) {
       if (Math.round(m.w) !== cssW || Math.round(m.h) !== cssH) resize();
     }
 
-    if (state) setVenue(state.cfg && state.cfg.beach ? 'beach' : 'indoor');
+    if (state) {
+      setVenue(state.cfg?.beach ? 'beach' : 'indoor');
+      arena.setNetHeight(netHeight(state.cfg?.division));
+    }
     if (state) { const big = !!(state.cfg && state.cfg.bigCourt && !state.cfg.beach); if (arena.courtSize && arena.courtSize.big !== big) { arena.setCourtSize(big, big ? 5.4 : 4.5, big ? 10.8 : 9, big ? 1 + 2 * (10.8 - 1) / 8 : 3); refState.x = REF_STAND.x + arena.courtSize.standDx; } }
     if (state && Array.isArray(state.teams)) {
       const k = keyOf(state.teams);

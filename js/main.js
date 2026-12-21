@@ -1,10 +1,10 @@
 // Spikeline Volleyball: the app. Menus, the game loop, play vs bots and online play.
 import { createRenderer } from './render/renderer.js';
-import { allTeams, getTeam, teamOverall, PRESET_TEAMS, validateTeam } from './data/teams.js';
+import { allTeams, getTeam, teamOverall, PRESET_TEAMS, validateTeam, teamDivision } from './data/teams.js';
 import { openTeamBuilder, drawJersey } from './ui/teambuilder.js';
 import { createSession, advance, POSITIONS, setLag, removeHuman } from './game/session.js';
-import { timingFor, landingSpot, aimPoint } from './sim/match.js';
-import { toLocal } from './sim/core.js';
+import { timingFor, landingSpot, aimPoint, middleAttack } from './sim/match.js';
+import { toLocal, netHeight } from './sim/core.js';
 import { createControls } from './game/controls.js';
 import { createHud, canFullscreen } from './game/hud.js'; // [mobile] canFullscreen
 import { createPlaysUi } from './game/plays-ui.js';
@@ -25,6 +25,16 @@ Object.assign(DEF, AUDIO_DEFAULTS); // [audio] music on/off, volumes, Built-in v
 let S = { ...DEF };
 try { S = { ...DEF, ...(JSON.parse(localStorage.getItem(LS) || '{}') || {}) }; } catch { /* storage blocked */ }
 delete S.autoMove; // v1 setting replaced by assist (off by default)
+S.division = teamDivision(S.division);
+const DIVISIONS = ['boys', 'girls'].map((key) => [key, (key === 'boys' ? 'Boys' : 'Girls') + ' · ' + netHeight(key) + ' m net']);
+function teamFor(id, division, side) {
+  const team = getTeam(id);
+  return team?.division === division ? team : allTeams(division)[side];
+}
+function syncTeams() {
+  S.myTeam = teamFor(S.myTeam, S.division, 0).id;
+  S.oppTeam = teamFor(S.oppTeam, S.division, 1).id;
+}
 const save = () => { try { localStorage.setItem(LS, JSON.stringify(S)); } catch { /* ignore */ } };
 setSound(S.sound);
 applyAudioSettings(S); // [audio]
@@ -182,19 +192,20 @@ function seg(options, value, onPick) {
   }
   return w;
 }
-function teamPicker(getId, setId, label = '') {
+function teamPicker(getId, setId, division, label = '') {
+  const list = allTeams(division);
   const w = el('div', 'tpick');
   const cv = document.createElement('canvas'); cv.width = 120; cv.height = 120;
   const info = el('div', 'tinfo');
   const prev = btn('◀', 'arrow'), next = btn('▶', 'arrow');
   function draw() {
-    const list = allTeams(); let i = list.findIndex((t) => t.id === getId()); if (i < 0) i = 0;
+    let i = list.findIndex((t) => t.id === getId()); if (i < 0) i = 0;
     const t = list[i];
     const ctx = cv.getContext('2d'); ctx.clearRect(0, 0, 120, 120);
     try { drawJersey(ctx, t, { x: 6, y: 4, w: 108, h: 112, number: t.roster[1]?.num ?? 7 }); } catch { /* ignore */ }
     info.replaceChildren(el('b', '', t.name), el('span', '', `${label}${t.abbr} · Overall ${teamOverall(t)}`));
   }
-  const step = (d) => { const list = allTeams(); let i = list.findIndex((t) => t.id === getId()); i = (Math.max(0, i) + d + list.length) % list.length; setId(list[i].id); draw(); };
+  const step = (d) => { let i = list.findIndex((t) => t.id === getId()); i = (Math.max(0, i) + d + list.length) % list.length; setId(list[i].id); draw(); };
   prev.addEventListener('click', () => step(-1)); next.addEventListener('click', () => step(1));
   w.append(prev, cv, info, next); draw();
   w.redraw = draw;
@@ -227,8 +238,12 @@ function home() {
 // ---------- play vs bots
 function quickSetup() {
   const { p, body } = panel('Play vs Bots', home);
-  body.appendChild(row('Your team', teamPicker(() => S.myTeam, (id) => { S.myTeam = id; save(); })));
-  body.appendChild(row('Opponent', teamPicker(() => S.oppTeam, (id) => { S.oppTeam = id; save(); })));
+  syncTeams();
+  body.appendChild(row('Division', seg(DIVISIONS, S.division, (k) => {
+    S.division = k; syncTeams(); save(); quickSetup();
+  })));
+  body.appendChild(row('Your team', teamPicker(() => S.myTeam, (id) => { S.myTeam = id; save(); }, S.division)));
+  body.appendChild(row('Opponent', teamPicker(() => S.oppTeam, (id) => { S.oppTeam = id; save(); }, S.division)));
   body.appendChild(row('Mode', seg(MODES, S.beach ? 'beach' : 'indoor', (k) => { S.beach = k === 'beach'; S.length = lengthKey(S.length, S.beach); save(); quickSetup(); })));
   const posRow = S.beach ? row('Player', seg(BEACH_POS, beachPos(S.bpos), (k) => { S.bpos = k; save(); }))
     : row('Position', seg(POSITIONS.map((x) => [x.key, x.name]), S.pos, (k) => { S.pos = k; save(); }));
@@ -244,9 +259,9 @@ function quickSetup() {
 }
 
 function startLocal() {
-  const t0 = getTeam(S.myTeam) || allTeams()[0];
-  let t1 = getTeam(S.oppTeam) || allTeams()[1];
-  if (t1.id === t0.id) t1 = allTeams().find((t) => t.id !== t0.id) || { ...t1, id: t1.id + '_b' };
+  const t0 = teamFor(S.myTeam, S.division, 0);
+  let t1 = teamFor(S.oppTeam, S.division, 1);
+  if (t1.id === t0.id) t1 = allTeams(S.division).find((t) => t.id !== t0.id);
   const cfg = { ...LENGTHS[lengthKey(S.length, S.beach)].cfg, difficulty: S.diff, autoMove: S.assist, beach: !!S.beach, bigCourt: false }; // regulation court only (Corbin's pick); the big-court code stays for later
   if (!S.beach) cfg.play0 = isPlayId(S.play) ? S.play : 'base';
   const s = createSession({ teams: [t0, t1], cfg, humans: [{ hid: 'me', name: 'You', team: 0, mode: S.mode, pos: S.beach ? beachPos(S.bpos) : S.pos }] });
@@ -268,10 +283,10 @@ function howTo(back) {
   <p><b>Serve:</b> tap <b>SERVE</b> to toss, then tap again when the ring closes on the ball at the top. Hold the stick to aim the serve.</p>
   <p><b>Pass / dig:</b> a ring closes around the ball as it drops toward you. Tap <b>PASS</b> when it closes (it turns green). Perfect timing gives your setter a perfect ball.</p>
   <p><b>Set:</b> push the stick to call the set, then tap <b>SET</b> when the ring closes. Left = outside, Up = quick to the middle, Right = right side, Down = back-row pipe. No direction lets the setter pick.</p>
-  <p><b>Spike:</b> tap <b>JUMP</b> as the set goes up (you can jump early for a quick), then tap <b>SPIKE</b> at the top. Point the stick where you want it to land; pull straight down for a tip, leave it centered for a deep cross-court shot.</p>
+  <p><b>Spike</b> · Aim the red target with the left stick. Push up for depth or pull down for a tip. Tap <b>SPIKE</b> to lock in your aim. On the wings and in beach mode, tap <b>JUMP</b> as the set rises.</p>
   <p><b>Plays:</b> pick your team's play before the match, and between points with the <b>Play ▾</b> button at the top. Each play gives your hitters a route: 4, Hut and Go on the left; 1, Back 1, 3 (Shoot), Slide and 2 in the middle; 5 and Red on the right; Pipe and D from the back row. The route shows at the bottom of the screen.</p>
-  <p><b>Setting in slow motion:</b> when the pass comes down to your setter, time slows down. Tap the hitter you want up top (or push the stick: the call names sit around it), then tap <b>SET</b> when the ring closes.</p>
-  <p><b>Jump before the set:</b> as a middle on a quick (1, Back 1, 3, Slide), tap <b>JUMP</b> when <b>JUMP!</b> shows, as the pass reaches the setter. The setter puts the ball on your hand if you are in time; jump too early or too far away and you are the decoy.</p>
+  <p><b>Indoor setting</b> · Time slows as the pass comes down. Tap a hitter or use the stick, then tap <b>SET</b> when the ring closes. Beach runs at full speed.</p>
+  <p><b>Middle attacks</b> · On a 1, Back 1, Shoot, Slide or 2, your hitter jumps automatically. Aim and tap <b>SPIKE</b> as the ring closes for the hardest, most accurate swing.</p>
   <p><b>Block:</b> when the other team attacks, tap <b>BLOCK</b> as their hitter jumps. Move first so you are in front of them.</p>
   <p><b>Full team:</b> you jump to whoever should play the ball next. <b>SWITCH</b> moves you to another player, <b>LOCK</b> keeps you on the player you are on.</p>
   <p><b>Beach 2v2:</b> two players a side on a smaller sand court. Whoever doesn't pass sets, and the passer attacks. Setting: stick left or right picks the side, up for the middle; no direction sets the side your partner passed from. The block counts as a touch, and partners take turns serving.</p>
@@ -399,29 +414,31 @@ function hudInfo(st, pid) {
   const mineNext = n && n.pid === pid;
   const set = st.rally.set;
   const myAttack = set && set.team === p.team && set.hitter === pid;
+  const autoJump = !!middleAttack(st, pid);
   const oppAttack = st.phase === 'rally' && set && set.team !== p.team;
   const ballMySide = toLocal(p.team, b.x, b.z).lz > 0;
   let action = 'PASS', jump = 'JUMP', hot = false, setDirs = false;
   if (st.serverId === pid && (st.phase === 'serve' || st.phase === 'pre')) { action = 'SERVE'; info.hint = 'Tap SERVE to toss. The stick aims the serve.'; }
   else if (st.serverId === pid && st.phase === 'toss') { action = 'HIT'; hot = true; info.hint = 'Tap HIT when the ring closes at the top of the toss.'; }
+  else if (autoJump) { action = 'SPIKE'; hot = Math.abs(tm.t) < 0.14; info.hint = 'Aim the red target. Tap SPIKE when the ring closes.'; }
   else if (p.air) { action = 'SPIKE'; hot = true; info.hint = 'Tap SPIKE now. Stick aims, pull down to tip.'; }
   else if (tm && tm.kind === 'set') { action = 'SET'; setDirs = true; info.hint = st.cfg?.beach ? 'Stick picks the set: left, right, up for the middle. No direction: your partner\'s side.' : (st.ts ?? 1) < 0.9 ? 'Slow motion: tap a hitter up top (or push the stick), then SET when the ring closes.' : 'Stick picks the set (names around the stick), then SET when the ring closes.'; }
   else if (tm && tm.kind === 'free') { action = 'BUMP'; info.hint = 'Third touch: tap to send it over.'; }
   else if (mineNext && n.kind === 'dig') action = 'DIG';
-  if (myAttack && !p.air) { jump = 'JUMP'; info.hint = 'Set to you: tap JUMP as the set rises, then SPIKE at the top.'; }
+  if (myAttack && !p.air && !autoJump) { jump = 'JUMP'; info.hint = 'Set to you: tap JUMP as the set rises, then SPIKE at the top.'; }
   else if (oppAttack || (!ballMySide && st.phase === 'rally')) { jump = 'BLOCK'; if (!info.hint && (st.cfg?.beach ? toLocal(p.team, p.x, p.z).lz < 2 : p.slot >= 1 && p.slot <= 3)) info.hint = 'Tap BLOCK as their hitter jumps.'; }
   if (!info.hint && mineNext && (n.kind === 'pass' || n.kind === 'dig')) info.hint = 'The ball is yours: tap when the ring closes.';
   // timing ring
   if (tm && tm.t !== null && tm.t !== undefined && tm.t > -0.25 && tm.t < 1.3 && (mineNext || tm.kind === 'serve')) {
     const pr = renderer.project(b.x, b.y, b.z);
     if (pr.visible) info.ring = { x: pr.x, y: pr.y, t: tm.t };
-    if (Math.abs(tm.t) < 0.4) hot = true;
+    if (!autoJump && Math.abs(tm.t) < 0.4) hot = true;
   }
   // name tag over my player
   const tp = renderer.project(p.x, p.y + 2.35, p.z);
   const r = st.teams[p.team].roster[p.ri];
   if (tp.visible) info.tag = { x: tp.x, y: tp.y, html: `<b>#${esc(r?.num ?? '')}</b> ${esc(r?.name ?? '')} · ${esc(st.cfg?.beach ? `P${p.ri + 1}` : POSNAME[r?.pos] ? r.pos : '')}${st.humans[pid]?.lock ? ' 🔒' : ''}` };
-  return { info, labels: { action, jump, actionHot: hot, setDirs } };
+  return { info, labels: { action, jump, actionHot: hot, setDirs, autoJump, aimDirs: myAttack && (p.air || autoJump) } };
 }
 
 // ---------------------------------------------------------------- play calls
@@ -446,11 +463,13 @@ function pickPlay(id) {
   if (game.kind !== 'guest') setPlay(game.s.state, game.myTeam, id);
 }
 function playsHud(st, myPid, labels) {
-  if (!game || st.cfg?.beach) return;
-  const r = playsUi.update(st, myPid, game.myTeam, { online: game.kind !== 'local', slow: (st.ts ?? 1) < 0.9 });
+  if (!game) return;
+  if (st.cfg?.beach) {
+    if (labels.setDirs) controls.setDirNames({ u: 'MIDDLE', d: '', l: 'LEFT', r: 'RIGHT' });
+    return;
+  }
+  playsUi.update(st, myPid, game.myTeam, { online: game.kind !== 'local', slow: (st.ts ?? 1) < 0.9 });
   if (labels.setDirs && myPid >= 0) controls.setDirNames(playsUi.dirNames(st, myPid));
-  if (r?.jump) { labels.jump = 'JUMP!'; }
-  controls.el.querySelector('.sl-jump')?.classList.toggle('hot', !!r?.jump);
 }
 
 // ---------------------------------------------------------------- loop
@@ -480,12 +499,12 @@ function tick(dt, nowS) {
     renderer?.render(st, { side: 0, controlled: [], marker: null, aim: null, camShake: 0 }, dt);
     return;
   }
+  const input = controls.poll();
   if (game.kind === 'guest') {
-    guestTick(dt, nowS);
+    guestTick(input, nowS);
     st = game.mirror.st; evs = game.pendingEvents; game.pendingEvents = [];
     myPid = myPidOf();
   } else {
-    const input = controls.poll();
     const raw = {};
     if (!game.paused) Object.assign(input, playsUi.takeInput());
     if (!game.paused) {
@@ -506,7 +525,7 @@ function tick(dt, nowS) {
   const me = myPid >= 0 ? st.players[myPid] : null;
   const ls = landingSpot(st);
   const marker = S.guide && ls && me && (st.phase === 'rally') && toLocal(me.team, ls.x, ls.z).lz > -0.2 ? { x: ls.x, z: ls.z } : null;
-  renderer?.render(st, { side: game.myTeam, controlled: myPid >= 0 ? [myPid] : [], marker, aim: myPid >= 0 ? aimPoint(st, myPid) : null, camShake }, dt);
+  renderer?.render(st, { side: game.myTeam, controlled: myPid >= 0 ? [myPid] : [], marker, aim: myPid >= 0 ? aimPoint(st, myPid, input) : null, camShake }, dt);
   const { info, labels } = hudInfo(st, myPid);
   hud.update(dt, st, info);
   playsHud(st, myPid, labels);
@@ -545,6 +564,7 @@ async function onlineMenu() {
 
 async function goOnline(code, asHost) {
   leaveOnline();
+  syncTeams();
   const room = await getRoom();
   if (!room) { toast('Online play is not available here.'); return; }
   const { p, body } = panel(asHost ? 'Hosting' : 'Joining', () => { leaveOnline(); onlineMenu(); });
@@ -555,7 +575,7 @@ async function goOnline(code, asHost) {
   net = {
     room, nr, code, host: asHost, myPeer: null, offs: [], hostPeer: null,
     me: { v: 1, nm: S.name || 'Player', sd: asHost ? 0 : 1, md: 'lock', ps: 'OH', tm: S.myTeam, host: asHost ? 1 : 0, jt: Date.now() },
-    lb: asHost ? { st: 'lobby', len: lengthKey(S.length, S.beach), diff: S.diff, bot: S.oppTeam, pv: 0, preset: '', bch: S.beach ? 1 : 0 } : null,
+    lb: asHost ? { st: 'lobby', division: S.division, len: lengthKey(S.length, S.beach), diff: S.diff, bot: S.oppTeam, pv: 0, preset: '', bch: S.beach ? 1 : 0 } : null,
     seenPv: -1, gid: '', joinedAt: Date.now(), connected: true,
   };
   if (asHost) net.me.sd = 0;
@@ -632,11 +652,24 @@ function renderLobby() {
   const lbNow = net.host ? net.lb : lobbyPeers().find((x) => x.peer === net.hostPeer)?.pres.lb;
   const beachLobby = lbNow?.bch === 1;
   net.lobbyBeach = beachLobby;
+  const division = teamDivision(lbNow?.division ?? S.division);
+  net.lobbyDivision = division;
+  if (net.host) {
+    body.appendChild(row('Division', seg(DIVISIONS, division, (key) => {
+      net.lb.division = key;
+      net.me.tm = teamFor(net.me.tm, key, net.me.sd).id;
+      net.lb.bot = teamFor(net.lb.bot, key, 1).id;
+      pushLobbyPresence();
+      rebuildLobby();
+    })));
+  } else {
+    body.appendChild(row('Division', el('span', '', DIVISIONS.find(([key]) => key === division)[1])));
+  }
   const posRow = beachLobby ? row('Player', seg(BEACH_POS, beachPos(net.me.ps), (k) => { net.me.ps = k; pushLobbyPresence(); }))
     : row('Position', seg(POSITIONS.map((x) => [x.key, x.name]), net.me.ps, (k) => { net.me.ps = k; pushLobbyPresence(); }));
   body.appendChild(row('I control', seg(beachLobby ? [['team', 'Full pair'], ['lock', 'One player']] : [['team', 'Full team'], ['lock', 'One position']], net.me.md, (k) => { net.me.md = k; posRow.style.display = k === 'lock' ? '' : 'none'; pushLobbyPresence(); })));
   body.appendChild(posRow); posRow.style.display = net.me.md === 'lock' ? '' : 'none';
-  body.appendChild(row('My team', teamPicker(() => net.me.tm, (id) => { net.me.tm = id; pushLobbyPresence(); }, '')));
+  body.appendChild(row('My team', teamPicker(() => net.me.tm, (id) => { net.me.tm = id; pushLobbyPresence(); }, division)));
   if (net.host) {
     const err = el('p', 'warn', '');
     const go = btn('Start match', 'big primary', () => { const m = hostStart(); err.textContent = m || ''; });
@@ -648,14 +681,14 @@ function renderLobby() {
     body.appendChild(row('Mode', seg(MODES, beachLobby ? 'beach' : 'indoor', (k) => { setLobbyBeach(k === 'beach'); pushLobbyPresence(); rebuildLobby(); })));
     body.appendChild(row('Match', seg(lengthsFor(beachLobby).map(([k, v]) => [k, v.label]), net.lb.len, (k) => { net.lb.len = k; pushLobbyPresence(); })));
     body.appendChild(row('Bots', seg(Object.entries(DIFFS), net.lb.diff, (k) => { net.lb.diff = k; pushLobbyPresence(); })));
-    body.appendChild(row('Bot team', teamPicker(() => net.lb.bot, (id) => { net.lb.bot = id; pushLobbyPresence(); }, 'For a side with no players. ')));
+    body.appendChild(row('Bot team', teamPicker(() => net.lb.bot, (id) => { net.lb.bot = id; pushLobbyPresence(); }, division, 'For a side with no players. ')));
     body.appendChild(el('p', 'dim', 'Each side plays as the team its first player picked. Friends open this same game link, tap Online Multiplayer and type the code.'));
   }
   show(p);
   updateLobby();
 }
 // Rebuild the whole lobby (after a preset changed my own choices).
-function rebuildLobby() { if (net) { net.lobbyEl = null; renderLobby(); } }
+function rebuildLobby() { if (net) { net.lobbyEl = null; net.lobbyKey = ''; renderLobby(); } }
 // Host: switch the lobby between indoor 6v6 and beach 2v2 (the match length follows).
 function setLobbyBeach(on) {
   if (!net?.lb) return;
@@ -668,7 +701,9 @@ function updateLobby() {
   const peers = lobbyPeers();
   const lb = net.host ? net.lb : peers.find((x) => x.peer === net.hostPeer)?.pres.lb;
   const key = JSON.stringify(peers.map((x) => [x.peer, x.pres.nm, x.pres.sd, x.pres.md, x.pres.ps, x.pres.host])) + JSON.stringify(lb ? [lb.preset, lb.len, lb.diff, lb.bch, lb.big] : 0);
-  if (!net.host && lb && (lb.bch === 1) !== !!net.lobbyBeach) { rebuildLobby(); return; } // host switched indoor / beach
+  if (!net.host && lb && ((lb.bch === 1) !== !!net.lobbyBeach || teamDivision(lb.division) !== net.lobbyDivision)) {
+    rebuildLobby(); return;
+  }
   if (key === net.lobbyKey) return;
   net.lobbyKey = key;
   const list = net.lobbyList; list.replaceChildren();
@@ -698,6 +733,10 @@ function applyPreset(key, myIndex) {
 function guestFromHost(hp) {
   const lb = hp.lb;
   if (!lb || typeof lb !== 'object') return;
+  if (lb.st === 'lobby') {
+    const team = teamFor(net.me.tm, teamDivision(lb.division), net.me.sd);
+    if (team.id !== net.me.tm) { net.me.tm = team.id; pushLobbyPresence(); }
+  }
   if (typeof lb.pv === 'number' && lb.pv !== net.seenPv) {
     if (net.seenPv !== -1 && PRESETS[lb.preset]) {
       const order = lobbyPeers().filter((x) => x.pres.host !== 1).sort((a, b) => (Number(a.pres.jt) || 0) - (Number(b.pres.jt) || 0));
@@ -719,7 +758,8 @@ function guestFromHost(hp) {
       net.sender = makeInputSender();
       beginGame({ kind: 'guest', mirror, myHid: net.myPeer, myTeam: myEntry[2] === 1 ? 1 : 0, mode: myEntry[3] === 'team' ? 'team' : 'lock', gid: lb.gid, pendingEvents: [], sentAt: 0 });
     }
-    if (hp.sn && game?.kind === 'guest') {
+    if (hp.sn && game?.kind === 'guest' && hp.sn !== game.lastSnap) {
+      game.lastSnap = hp.sn;
       const evs = applySnap(game.mirror, hp.sn, performance.now() / 1000);
       // round trip: the host echoes back my last input stamp
       const ack = hp.sn.ack && hp.sn.ack[net.myPeer];
@@ -731,15 +771,14 @@ function guestFromHost(hp) {
   }
 }
 
-function guestTick(dt, nowS) {
+function guestTick(input, nowS) {
   const m = game.mirror;
   extrapolate(m, nowS);
-  const input = controls.poll();
   const pid = myPidOf();
   if (input.action) {
     let err;
     if (pid >= 0) { const tm = timingFor(m.st, pid); if (tm && tm.t !== null && tm.t !== undefined) err = -tm.t; }
-    net.sender.press('action', err);
+    net.sender.press('action', err, input.actionSx, input.actionSy);
   }
   if (input.jump) net.sender.press('jump');
   if (input.switch) net.sender.press('switch');
@@ -778,11 +817,11 @@ function hostStart() {
   const teams = [0, 1].map((side) => {
     const h = humans.find((u) => u.team === side);
     let t = h ? (h.remote ? unpackTeam(h.tk) : getTeam(net.me.tm)) : getTeam(net.lb.bot);
-    return t || allTeams()[side];
+    return t?.division === net.lb.division ? t : allTeams(net.lb.division)[side];
   });
   if (teams[0].id === teams[1].id) {
     // both sides picked the same team: side B gets another one so the jerseys differ
-    teams[1] = allTeams().find((t) => t.id !== teams[0].id) || { ...teams[1], id: teams[1].id + '_b' };
+    teams[1] = allTeams(net.lb.division).find((t) => t.id !== teams[0].id);
     toast(`Both sides picked ${teams[0].name}, so side B plays as ${teams[1].name}.`, 4);
   }
   const beach = net.lb.bch === 1;

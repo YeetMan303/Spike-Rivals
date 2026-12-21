@@ -130,6 +130,10 @@ export function toSimInputs(s, raw) {
     const sg = sideSign(c.team);
     out[c.pid] = { mx: sg * (r.sx || 0), mz: -sg * (r.sy || 0), sx: r.sx || 0, sy: r.sy || 0, action: !!r.action, jump: !!r.jump, err: r.err };
     if (r.play) out[c.pid].play = r.play;
+    if (r.action) {
+      out[c.pid].actionSx = r.actionSx ?? r.sx;
+      out[c.pid].actionSy = r.actionSy ?? r.sy;
+    }
     if (r.call) out[c.pid].call = r.call;
   }
   return out;
@@ -180,6 +184,10 @@ function mergeEdges(held, raw) {
   const out = { ...(raw || {}) };
   for (const [hid, h] of Object.entries(held)) {
     const r = { ...(out[hid] || { sx: h.sx, sy: h.sy }) };
+    if (h.action && !r.action) {
+      r.actionSx = h.actionSx ?? h.sx;
+      r.actionSy = h.actionSy ?? h.sy;
+    }
     for (const k of EDGES) if (h[k]) { r[k] = true; if (k === 'action' && h.err !== undefined && r.err === undefined) r.err = h.err; }
     for (const k of CALLS) if (h[k] && !r[k]) r[k] = h[k];
     out[hid] = r;

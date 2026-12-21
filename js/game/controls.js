@@ -61,6 +61,7 @@ export function createControls(root, { onPause } = {}) {
   const btn = {}; el.querySelectorAll('.sl-btn').forEach((b) => (btn[b.dataset.b] = b));
   const edges = { action: false, jump: false, switch: false, lock: false, pause: false };
   const held = { action: false, jump: false };
+  let actionStick = null;
   let sx = 0, sy = 0, stickId = null, ox = 0, oy = 0;
   const R = 52;
   const homeStick = () => { stick.style.left = STICK_LEFT; stick.style.top = '70%'; };
@@ -93,6 +94,7 @@ export function createControls(root, { onPause } = {}) {
     b.addEventListener('pointerdown', (e) => {
       e.preventDefault();
       edges[name] = true; if (name in held) held[name] = true; b.classList.add('down');
+      if (name === 'action') actionStick = readStick();
       try { b.setPointerCapture?.(e.pointerId); } catch { /* not a real pointer */ }
     });
     const up = () => { if (name in held) held[name] = false; b.classList.remove('down'); };
@@ -106,7 +108,7 @@ export function createControls(root, { onPause } = {}) {
     if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
     const k = e.key.toLowerCase();
     if (keys.has(k)) return; keys.add(k);
-    if (k === ' ' || k === 'j' || k === 'enter') { edges.action = true; e.preventDefault(); }
+    if (k === ' ' || k === 'j' || k === 'enter') { edges.action = true; actionStick = readStick(); e.preventDefault(); }
     else if (k === 'k' || k === 'shift') edges.jump = true;
     else if (k === 'q' || k === 'tab') { edges.switch = true; e.preventDefault(); }
     else if (k === 'l') edges.lock = true;
@@ -116,7 +118,7 @@ export function createControls(root, { onPause } = {}) {
   window.addEventListener('keydown', kd); window.addEventListener('keyup', ku);
   const blur = () => keys.clear(); window.addEventListener('blur', blur);
 
-  function poll() {
+  function readStick() {
     let kx = 0, ky = 0;
     if (keys.has('a') || keys.has('arrowleft')) kx -= 1;
     if (keys.has('d') || keys.has('arrowright')) kx += 1;
@@ -124,7 +126,16 @@ export function createControls(root, { onPause } = {}) {
     if (keys.has('s') || keys.has('arrowdown')) ky -= 1;
     let ox2 = sx, oy2 = sy;
     if (kx || ky) { const m = Math.hypot(kx, ky); ox2 = kx / m; oy2 = ky / m; }
-    const out = { sx: ox2, sy: oy2, action: edges.action, jump: edges.jump, switch: edges.switch, lock: edges.lock, pause: edges.pause };
+    return { sx: ox2, sy: oy2 };
+  }
+
+  function poll() {
+    const out = { ...readStick(), ...edges };
+    if (actionStick) {
+      out.actionSx = actionStick.sx;
+      out.actionSy = actionStick.sy;
+      actionStick = null;
+    }
     edges.action = edges.jump = edges.switch = edges.lock = edges.pause = false;
     return out;
   }
@@ -133,11 +144,13 @@ export function createControls(root, { onPause } = {}) {
     el, poll,
     setTeamMode(on) { btn.switch.classList.toggle('sl-hidden', !on); btn.lock.classList.toggle('sl-hidden', !on); },
     setLocked(on) { btn.lock.classList.toggle('on', !!on); btn.lock.textContent = on ? 'LOCKED' : 'LOCK'; },
-    setLabels({ action, jump, actionHot, setDirs }) {
+    setLabels({ action, jump, actionHot, setDirs, autoJump, aimDirs }) {
       if (action && btn.action.textContent !== action) btn.action.textContent = action;
       if (jump && btn.jump.textContent !== jump) btn.jump.textContent = jump;
       btn.action.classList.toggle('hot', !!actionHot);
-      dirs.classList.toggle('show', !!setDirs);
+      btn.jump.classList.toggle('sl-hidden', !!autoJump);
+      dirs.classList.toggle('show', !!setDirs || !!aimDirs);
+      if (aimDirs) this.setDirNames({ u: 'DEEP', d: 'TIP', l: 'LEFT', r: 'RIGHT' });
     },
     // set-call names around the stick (the current play's hitters)
     setDirNames(n) { for (const k of ['u', 'd', 'l', 'r']) { const sp = dirs.querySelector('.' + k); const t = n?.[k] ?? ''; if (sp && sp.textContent !== t) sp.textContent = t; } },

@@ -625,5 +625,7 @@ export function buildArena({ quality = 'high', anisotropy = 4 } = {}) {
     lamps.dispose();
   }
 
-  return { group, setQuality, setTeams, update, dispose, benches, setVenue, setCourtSize, courtSize };
+  function setNetHeight(height) { net.position.y = height - 2.43; }
+
+  return { group, setQuality, setTeams, update, dispose, benches, setVenue, setCourtSize, setNetHeight, courtSize };
 }

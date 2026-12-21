@@ -53,7 +53,7 @@ export function encodeSnap(st, acks = {}, events = [], evSeq = 0) {
     v: 1, t: r3(st.t), ph: st.phase, pt: r2(st.phaseT), sc: st.score, se: st.sets, sn: st.setNo, sv: st.serving, sid: st.serverId,
     w: st.winner, ss: st.setScores, rot: st.rot,
     b: [r3(b.x), r3(b.y), r3(b.z), r3(b.vx), r3(b.vy), r3(b.vz), b.visible === false ? 0 : 1, b.touchTeam, b.touches, b.lastId, LASTK.indexOf(b.lastKind), b.heldBy ?? -1],
-    rs: rs ? [rs.team, rs.hitter, r3(rs.hitAt), r2(rs.hx), r2(rs.hy), r2(rs.hz)] : 0,
+    rs: rs ? [rs.team, rs.hitter, r3(rs.hitAt), r2(rs.hx), r2(rs.hy), r2(rs.hz), rs.jumpAt == null ? null : r3(rs.jumpAt)] : 0,
     rn: rn ? [rn.pid, KINDS.indexOf(rn.kind), rn.team, rn.touchNo, r2(rn.h ?? 0)] : 0,
     p: st.players.map((p) => [r2(p.x), r2(p.z), r2(p.y), r2(p.face), ANIM.indexOf(p.anim), r2(p.animT), r2(p.speed), p.onCourt ? 1 : 0, p.air ? 1 : 0, r2(p.vx), r2(p.vz), r2(p.vy)]),
     hu: Object.entries(st.humans).map(([pid, h]) => [+pid, h.hid, h.lock ? 1 : 0]),
@@ -89,7 +89,7 @@ export function applySnap(m, snap, now) {
   b.x = num(sb[0]); b.y = num(sb[1]); b.z = num(sb[2]); b.vx = num(sb[3]); b.vy = num(sb[4]); b.vz = num(sb[5]);
   b.visible = sb[6] !== 0; b.touchTeam = num(sb[7], -1); b.touches = num(sb[8]); b.lastId = num(sb[9], -1);
   b.lastKind = LASTK[num(sb[10])] || ''; b.heldBy = num(sb[11], -1) >= 0 ? num(sb[11]) : null;
-  st.rally.set = Array.isArray(snap.rs) ? { team: num(snap.rs[0]), hitter: num(snap.rs[1]), hitAt: num(snap.rs[2]), hx: num(snap.rs[3]), hy: num(snap.rs[4]), hz: num(snap.rs[5]) } : null;
+  st.rally.set = Array.isArray(snap.rs) ? { team: num(snap.rs[0]), hitter: num(snap.rs[1]), hitAt: num(snap.rs[2]), hx: num(snap.rs[3]), hy: num(snap.rs[4]), hz: num(snap.rs[5]), jumpAt: num(snap.rs[6], null) } : null;
   st.rally.next = Array.isArray(snap.rn) ? { pid: num(snap.rn[0], -1), kind: KINDS[num(snap.rn[1])] || 'pass', team: num(snap.rn[2]), touchNo: num(snap.rn[3], 1), h: num(snap.rn[4]) } : null;
   snap.p.slice(0, st.players.length).forEach((a, i) => {
     if (!Array.isArray(a)) return;
@@ -137,6 +137,7 @@ export function extrapolate(m, now) {
   if (b.heldBy !== null && b.heldBy !== undefined) return;
   const live = st.phase === 'rally' || st.phase === 'toss' || st.phase === 'dead';
   const tb = live ? Math.min(0.32, dt + (m.rtt / 2) * ts) : 0;
+  st.t = m.last.t + tb;
   b.x = L.x + L.vx * tb; b.z = L.z + L.vz * tb;
   b.y = L.y + L.vy * tb - 0.5 * G * tb * tb;
   b.vy = L.vy - G * tb;
@@ -158,10 +159,15 @@ export function makeInputSender() {
   const c = { a: 0, j: 0, s: 0, l: 0, err: undefined, seq: 0 };
   const calls = { pl: null, c: null };   // [counter, value]: the play call and the set call
   return {
-    press(kind, err) { if (kind === 'action') { c.a++; c.err = err; } else if (kind === 'jump') c.j++; else if (kind === 'switch') c.s++; else if (kind === 'lock') c.l++; },
+    press(kind, err, sx, sy) {
+      if (kind === 'action') { c.a++; c.err = err; c.aim = Number.isFinite(sx) && Number.isFinite(sy) ? [r2(sx), r2(sy)] : null; }
+      else if (kind === 'jump') c.j++;
+      else if (kind === 'switch') c.s++;
+      else if (kind === 'lock') c.l++;
+    },
     play(id) { calls.pl = [(calls.pl?.[0] || 0) + 1, String(id).slice(0, 8)]; },
     call(lane) { calls.c = [(calls.c?.[0] || 0) + 1, String(lane).slice(0, 4)]; },
-    packet(sx, sy, cs) { c.seq++; const pk = { k: c.seq, sx: r2(sx), sy: r2(sy), a: c.a, j: c.j, s: c.s, l: c.l, e: c.err === undefined ? null : r3(c.err), cs: r3(cs) }; if (calls.pl) pk.pl = calls.pl; if (calls.c) pk.c = calls.c; return pk; },
+    packet(sx, sy, cs) { c.seq++; const pk = { k: c.seq, sx: r2(sx), sy: r2(sy), a: c.a, j: c.j, s: c.s, l: c.l, e: c.err === undefined ? null : r3(c.err), cs: r3(cs) }; if (c.aim) pk.aim = c.aim; if (calls.pl) pk.pl = calls.pl; if (calls.c) pk.c = calls.c; return pk; },
   };
 }
 // Host side: turn a guest's latest packet into one step's raw input (edges fire once).
@@ -176,7 +182,14 @@ export function makeInputReader() {
       const sx = Math.max(-1, Math.min(1, num(L.sx))), sy = Math.max(-1, Math.min(1, num(L.sy)));
       const out = { sx, sy };
       if (!seen) seen = { a: num(L.a), j: num(L.j), s: num(L.s), l: num(L.l) };
-      if (num(L.a) > seen.a) { out.action = true; if (Number.isFinite(L.e)) out.err = Math.max(-1, Math.min(1, L.e)); }
+      if (num(L.a) > seen.a) {
+        out.action = true;
+        if (Number.isFinite(L.e)) out.err = Math.max(-1, Math.min(1, L.e));
+        if (Array.isArray(L.aim)) {
+          out.actionSx = Math.max(-1, Math.min(1, num(L.aim[0])));
+          out.actionSy = Math.max(-1, Math.min(1, num(L.aim[1])));
+        }
+      }
       if (num(L.j) > seen.j) out.jump = true;
       if (num(L.s) > seen.s) out.switch = true;
       if (num(L.l) > seen.l) out.lock = true;
@@ -203,13 +216,13 @@ function readCalls(L, out, seen) {
 export function packTeam(t) {
   return [t.id, t.name, t.abbr, t.colors.primary, t.colors.secondary, t.colors.accent, t.colors.number, t.colors.shorts, t.style, t.liberoColor,
     t.roster.map((p) => [p.name, p.num, p.look.skin, p.look.hair, p.look.hairColor, p.look.height, p.look.headband, p.look.sleeves, p.look.kneepads,
-      ...['serve', 'pass', 'set', 'attack', 'block', 'jump', 'speed'].map((k) => p.ratings[k])])];
+      ...['serve', 'pass', 'set', 'attack', 'block', 'jump', 'speed'].map((k) => p.ratings[k])]), t.division === 'girls' ? 1 : 0];
 }
 export function unpackTeam(a) {
   if (!Array.isArray(a) || !Array.isArray(a[10])) return null;
   const pos = ['S', 'OH', 'MB', 'OPP', 'OH', 'MB', 'L'];
   return validateTeam({
-    id: String(a[0] || 'net'), name: a[1], abbr: a[2],
+    id: String(a[0] || 'net'), name: a[1], abbr: a[2], division: a[11] === 1 ? 'girls' : 'boys',
     colors: { primary: a[3], secondary: a[4], accent: a[5], number: a[6], shorts: a[7] }, style: a[8], liberoColor: a[9],
     roster: pos.map((ps, i) => {
       const r = Array.isArray(a[10][i]) ? a[10][i] : [];

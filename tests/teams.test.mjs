@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  PRESET_TEAMS, POSITION_SLOTS, RATING_KEYS, JERSEY_STYLES, HAIR_STYLES, MAX_PLAYER_POINTS, STORAGE_KEY,
+  PRESET_TEAMS, GIRLS_TEAMS, POSITION_SLOTS, RATING_KEYS, JERSEY_STYLES, HAIR_STYLES, MAX_PLAYER_POINTS, STORAGE_KEY,
   validateTeam, randomTeam, randomPlayer, makeRng, teamOverall, playerOverall,
   loadCustomTeams, saveCustomTeam, deleteCustomTeam, allTeams, getTeam,
 } from '../js/data/teams.js';
@@ -110,7 +110,7 @@ test('storage works without localStorage (memory fallback)', () => {
   assert.deepEqual(loadCustomTeams(), []);
   const saved = saveCustomTeam(randomTeam(makeRng(3)));
   assert.equal(loadCustomTeams().length, 1);
-  assert.equal(allTeams().length, 9);
+  assert.equal(allTeams().length, PRESET_TEAMS.length + GIRLS_TEAMS.length + 1);
   assert.equal(getTeam(saved.id).name, saved.name);
   // Saving with a preset id gets a fresh id, presets stay untouched.
   const copy = saveCustomTeam({ ...PRESET_TEAMS[0], name: 'Copy' });

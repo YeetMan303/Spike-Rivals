@@ -1,9 +1,9 @@
 // Spikeline Volleyball: play calling and set calling on the HUD.
 // - a compact "Play: Base ▾" button between points that opens a chooser of plays,
 // - the set picker shown while time slows down for a human setter (one big button per hitter),
-// - the route cue for a human hitter ("Your route: Back 1 ...") and the JUMP! cue for quicks.
+// - the route cue for a human hitter, including automatic middle jumps.
 // Reads the game state only; what the player picks goes back through the callbacks.
-import { PLAYS, currentPlay, setCallOptions, setCallDirs, routeFor, setContactIn, isPlayId } from '../sim/match.js';
+import { PLAYS, currentPlay, setCallOptions, setCallDirs, routeFor, isPlayId } from '../sim/match.js';
 
 const CSS = `
 .sl-plays{position:absolute;inset:0;pointer-events:none;z-index:25;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#fff;user-select:none;-webkit-user-select:none}
@@ -34,10 +34,6 @@ const CSS = `
 .sl-route{position:absolute;left:50%;bottom:calc(max(10px,env(safe-area-inset-bottom)) + 44px);transform:translateX(-50%);max-width:50%;text-align:center;
   font:800 12px system-ui,sans-serif;color:#ffe08a;text-shadow:0 1px 3px #000;display:none}
 .sl-route.on{display:block}
-.sl-jumpcue{position:absolute;right:calc(max(14px,env(safe-area-inset-right)) + 120px);bottom:calc(max(14px,env(safe-area-inset-bottom)) + 104px);font:900 30px system-ui,sans-serif;
-  color:#7dd3ff;text-shadow:0 2px 0 rgba(0,0,0,.6),0 0 14px rgba(60,160,255,.8);display:none;animation:sljc .25s ease-in-out infinite alternate}
-.sl-jumpcue.on{display:block}
-@keyframes sljc{from{transform:scale(1)}to{transform:scale(1.12)}}
 `;
 
 const PICK_PHASES = ['pre', 'serve', 'toss', 'dead', 'setbreak'];
@@ -50,14 +46,13 @@ export function createPlaysUi(root, { onOpen, onClose, onPlay, onCall } = {}) {
     <div class="sl-playbtn" title="Choose your play"></div>
     <div class="sl-setpick"><div class="sl-sptitle">SLOW MOTION · PICK THE SET, THEN TAP SET ON THE RING</div><div class="sl-sprow"></div></div>
     <div class="sl-route"></div>
-    <div class="sl-jumpcue">JUMP!</div>
     <div class="sl-chooser"><div class="sl-chbox">
       <div class="sl-chhead">Choose your play <small></small><button type="button" class="sl-chx">Done</button></div>
       <div class="sl-chlist"></div></div></div>`;
   root.appendChild(el);
   const $ = (s) => el.querySelector(s);
   const pbtn = $('.sl-playbtn'), chooser = $('.sl-chooser'), list = $('.sl-chlist'), note = $('.sl-chhead small');
-  const pick = $('.sl-setpick'), ptitle = $('.sl-sptitle'), row = $('.sl-sprow'), route = $('.sl-route'), jcue = $('.sl-jumpcue');
+  const pick = $('.sl-setpick'), ptitle = $('.sl-sptitle'), row = $('.sl-sprow'), route = $('.sl-route');
   let open = false, cur = 'base', pendingPlay = null, picked = null, pickKey = '', rowKey = '', chooserNote = '';
   const out = { play: null, call: null };   // picks waiting to go into the next input
 
@@ -120,24 +115,17 @@ export function createPlaysUi(root, { onOpen, onClose, onPlay, onCall } = {}) {
     if (showPick) { const t = picked ? 'CALLED · NOW TAP SET WHEN THE RING CLOSES' : 'SLOW MOTION · PICK THE SET, THEN TAP SET ON THE RING'; if (ptitle.textContent !== t) ptitle.textContent = t; }
     pick.classList.toggle('on', !!showPick);
 
-    // my route as a hitter, and the JUMP! cue for quicks
-    let rt = null, jump = false;
+    let rt = null;
     if (p && p.onCourt && (st.phase === 'rally' || PICK_PHASES.includes(st.phase))) rt = routeFor(st, pid);
     if (rt) {
       const pl = currentPlay(st, p.team);
       const via = st.play?.[p.team] === 'mix' ? ` (setter's choice: ${pl.name})` : '';
       const txt = `Your route: ${rt.name}${via}. ${rt.tip ? rt.tip.charAt(0).toUpperCase() + rt.tip.slice(1) : ''}`;
       if (route.textContent !== txt) route.textContent = txt;
-      if (rt.quick && st.phase === 'rally' && !p.air && !(st.rally.set && st.rally.set.team === p.team)) {
-        const tc = setContactIn(st, p.team);
-        if (tc !== null && tc <= 0.38 && tc > -0.12 && n.pid !== pid) jump = true;
-      }
     }
     route.classList.toggle('on', !!rt && !showPick);
-    jcue.classList.toggle('on', jump);
-    return { jump };
   }
-  function hideAll() { pbtn.classList.remove('on'); pick.classList.remove('on'); route.classList.remove('on'); jcue.classList.remove('on'); }
+  function hideAll() { pbtn.classList.remove('on'); pick.classList.remove('on'); route.classList.remove('on'); }
 
   return {
     el, update, close, isOpen: () => open,

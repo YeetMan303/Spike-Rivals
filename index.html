@@ -266,6 +266,25 @@
 })();
 </script>
 <script nomodule>window.__slBoot && window.__slBoot.fail('old', 'no ES module support');</script>
+<!-- Refresh the entire updated module graph together for returning players. -->
+<script type="importmap">
+{
+  "imports": {
+    "./js/main.js": "./js/main.js?v=middle-1",
+    "./js/data/teams.js": "./js/data/teams.js?v=middle-1",
+    "./js/game/controls.js": "./js/game/controls.js?v=middle-1",
+    "./js/game/plays-ui.js": "./js/game/plays-ui.js?v=middle-1",
+    "./js/game/session.js": "./js/game/session.js?v=middle-1",
+    "./js/net/net.js": "./js/net/net.js?v=middle-1",
+    "./js/render/arena.js": "./js/render/arena.js?v=middle-1",
+    "./js/render/athlete.js": "./js/render/athlete.js?v=middle-1",
+    "./js/render/renderer.js": "./js/render/renderer.js?v=middle-1",
+    "./js/sim/core.js": "./js/sim/core.js?v=middle-1",
+    "./js/sim/match.js": "./js/sim/match.js?v=middle-1",
+    "./js/ui/teambuilder.js": "./js/ui/teambuilder.js?v=middle-1"
+  }
+}
+</script>
 <script type="module">
   const B = window.__slBoot || { fail() {}, ready() {} };
   B.started = true;
