@@ -159,6 +159,8 @@ function enterPre(state, first = false) {
   const st = state.serving;
   const server = state.players[st * 7 + lineup(state, st)[0]];
   state.serverId = server.id;
+  // A side-out can promote someone who finished the rally at the net.
+  Object.assign(server, serveSpot(state, st), { vx: 0, vz: 0, speed: 0, cool: 0 });
   const b = state.ball;
   Object.assign(b, { vx: 0, vy: 0, vz: 0, heldBy: server.id, touchTeam: -1, touches: 0, lastId: -1, lastTeam: -1, lastKind: '', served: false, bounces: 0, visible: true, spin: 0 });
   state.rally.next = null; state.rally.set = null;
@@ -172,6 +174,17 @@ function serveSpot(state, team) {
   if (state.cfg.beach) return toWorld(team, 1.4, COURT.halfL + 0.9);
   const w = toWorld(team, 2.2, 10.2);
   return w;
+}
+
+function positionServer(state, p) {
+  // The stick moves the server along the baseline until the toss. After
+  // release it only aims the ball, including during a missed toss and retry.
+  const spot = serveSpot(state, p.team);
+  const limit = COURT.halfW - 0.35;
+  p.x = clamp(p.x, -limit, limit);
+  if (Math.abs(p.x) >= limit && p.vx * p.x > 0) p.vx = 0;
+  p.z = spot.z;
+  p.vz = 0;
 }
 
 // Target spot for a player before the serve and in base defence.
@@ -211,11 +224,13 @@ function baseDefense(p) {
 }
 
 function serveToss(state, p) {
+  positionServer(state, p);
+  p.vx = 0;
   const b = state.ball;
   b.heldBy = null;
   const f = handPoint(p, 0);
   b.x = f.x; b.z = f.z; b.y = 1.7;
-  b.vx = 0; b.vz = -sideSign(p.team) * 0.8; b.vy = 6.0; // apex about 3.5 m
+  b.vx = 0; b.vz = -sideSign(p.team) * 0.55; b.vy = 6.0; // apex about 3.5 m
   state.phase = 'toss'; state.phaseT = 0;
   setAnim(p, 'toss');
   p.plan = { type: 'serveJump', jumpAt: state.t + 0.42 };
@@ -318,7 +333,7 @@ function handleHumanInput(state, p, inp, rng) {
     if (state.phase === 'toss') {
       const tc = timeToHeightDown(b, 3.0);
       const err = inp.err ?? (tc === null ? 1 : -tc);
-      p.pend = { kind: 'serve', q: timingQ(err), err };
+      p.pend = { kind: 'serve', q: timingQ(err), err, sx: inp.actionSx ?? p.aimLx, sy: inp.actionSy ?? p.aimLz };
       if (Math.abs(err) > TIMING_W * 1.6) { p.pend = null; p.cool = 0.25; msg(state, err < 0 ? 'Too early' : 'Too late', 'bad'); }
       return;
     }
@@ -403,7 +418,7 @@ function stepToss(state, rng, dt) {
   if (p.plan?.type === 'serveJump' && state.t >= p.plan.jumpAt && !p.air) {
     startJump(state, p, 0.75); setAnim(p, 'jump'); p.plan = null; p.cool = 0;
     const dir = -sideSign(p.team);
-    p.vz = dir * 1.6;
+    p.vz = dir * 0.95;
   }
   const prevY = b.y - (b.vy * dt - 0.5 * G * dt * dt);
   const contactH = 3.0;
@@ -419,18 +434,24 @@ function stepToss(state, rng, dt) {
 
 function retoss(state, p) {
   msg(state, 'Missed the toss, serve again', 'info');
+  Object.assign(p, { air: false, vy: 0, y: 0, vx: 0 });
+  positionServer(state, p);
+  setAnim(p, 'ready');
   state.phase = 'serve'; state.phaseT = 0; state.ball.heldBy = p.id; p.pend = null; p.plan = null;
 }
 
 function doServe(state, p, rng, q, human) {
   const b = state.ball, opp = 1 - p.team;
   let lx, lz;
-  if (human) { lx = p.aimLx * 3.6; lz = 5.3 + p.aimLz * 3.2; }
+  if (human) {
+    const sx = p.pend?.sx ?? p.aimLx, sy = p.pend?.sy ?? p.aimLz;
+    [lx, lz] = serveAim(state.cfg.beach, sx, sy);
+  }
   else {
     const zones = [[-3, 7.5], [0, 8], [3, 7.5], [-3, 4.5], [3, 4.5], [0, 6], [-2, 8.3], [2.5, 2.5]];
     const z = zones[Math.floor(rng() * zones.length)]; lx = z[0]; lz = z[1];
   }
-  if (state.cfg.beach) [lx, lz] = beachServeAim(p, human, lx, lz);
+  if (state.cfg.beach && !human) { lx *= 0.86; lz *= 0.86; }
   const err = (1 - q) * 3.2;
   const a = rng() * Math.PI * 2;
   lx += Math.cos(a) * err * rng(); lz += Math.sin(a) * err * rng() * 1.3;
@@ -496,11 +517,16 @@ function movePlayers(state, inputs, dt) {
     }
     let tx = p.tx, tz = p.tz, manual = false;
     const st = p.stick;
+    const serving = p.id === state.serverId && ['pre', 'serve', 'toss'].includes(state.phase);
     const middle = middleAttack(state, p.id);
     const approaching = !state.cfg.beach && isFront(p) && kindOfRole(p) === 'MB'
       && state.phase === 'rally' && state.rally.next?.kind === 'set'
       && state.rally.next.team === p.team && state.rally.next.pid !== p.id;
-    if (middle) {
+    if (serving) {
+      tx = p.x;
+      tz = p.z;
+      manual = state.phase !== 'toss' && isHuman(state, p) && !!st;
+    } else if (middle) {
       tx = middle.hx - sideSign(p.team) * 0.18;
       tz = middle.hz + sideSign(p.team) * 0.28;
     } else if (!approaching && isHuman(state, p) && st && (Math.abs(st.mx) > 0.15 || Math.abs(st.mz) > 0.15)) {
@@ -527,6 +553,7 @@ function movePlayers(state, inputs, dt) {
     const loc = toLocal(p.team, p.x, p.z);
     const lz = clamp(loc.lz, 0.3, 13), lx = clamp(loc.lx, -8.5, 8.5);
     const w = toWorld(p.team, lx, lz); p.x = w.x; p.z = w.z;
+    if (serving) positionServer(state, p);
     // facing: toward the ball in a rally, else toward movement or the net
     let fx, fz;
     if (state.phase === 'rally' || state.phase === 'toss') { fx = b.x - p.x; fz = b.z - p.z; }
@@ -1489,8 +1516,7 @@ export function aimPoint(state, pid, stick) {
   const mySet = set?.hitter === pid;
   let lx, lz;
   if (pid === state.serverId && (state.phase === 'serve' || state.phase === 'toss')) {
-    lx = sx * 3.6; lz = 5.3 + sy * 3.2;
-    if (state.cfg.beach) { lx = sx * 3.2; lz = 4.6 + sy * 2.8; }
+    [lx, lz] = serveAim(state.cfg.beach, sx, sy);
   } else if (state.phase === 'rally' && (mySet || p.air && b.z * s > 0 && b.touchTeam === p.team)) {
     const a0 = spikeAimLocal(sx, sy, toLocal(p.team, mySet ? set.hx : b.x, b.z).lx);
     lx = a0.lx; lz = a0.lz;
@@ -1575,9 +1601,8 @@ function beachLane(sx, sy) {
   return 'BM';
 }
 
-function beachServeAim(p, human, lx, lz) {
-  if (human) return [p.aimLx * 3.2, 4.6 + p.aimLz * 2.8];
-  return [lx * 0.86, lz * 0.86];
+function serveAim(beach, sx, sy) {
+  return beach ? [sx * 3.2, 4.6 + sy * 2.8] : [sx * 3.6, 5.3 + sy * 3.2];
 }
 
 // Shots in hitter-view local coords (lx from the hitter's view, lz from the net on the far side).

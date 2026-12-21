@@ -3,7 +3,7 @@
 // each player's lobby choices and, in a match, their stick and button counters; the host's lobby
 // settings and, in a match, snapshots of the game. Everything heard here is untrusted input.
 import { createMatch, isPlayId, syncSlots } from '../sim/match.js';
-import { G, BALL_R } from '../sim/core.js';
+import { G, BALL_R, COURT, clamp } from '../sim/core.js';
 import { validateTeam } from '../data/teams.js';
 const CODE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ';
 export const makeCode = (rng = Math.random) => Array.from({ length: 4 }, () => CODE_CHARS[Math.floor(rng() * CODE_CHARS.length)]).join('');
@@ -130,6 +130,10 @@ export function extrapolate(m, now) {
   st.players.forEach((p, i) => {
     const L = m.last.p[i];
     p.x = L.x + L.vx * dt; p.z = L.z + L.vz * dt;
+    if (i === st.serverId && ['pre', 'serve', 'toss'].includes(st.phase)) {
+      const limit = COURT.halfW - 0.35;
+      p.x = clamp(p.x, -limit, limit);
+    }
     if (L.air) { p.y = Math.max(0, L.y + L.vy * dt - 0.5 * G * dt * dt); }
     p.animT = L.animT + dt;
   });

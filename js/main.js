@@ -280,7 +280,7 @@ function howTo(back) {
   const t = el('div', 'howto');
   t.innerHTML = `
   <p><b>Move</b> with the stick on the left side of the screen (or WASD / arrows). With auto-move on, your player runs to the right spot when you let go.</p>
-  <p><b>Serve:</b> tap <b>SERVE</b> to toss, then tap again when the ring closes on the ball at the top. Hold the stick to aim the serve.</p>
+  <p><b>Serve</b> · Move left or right behind the end line. Tap <b>SERVE</b> to toss, aim with the stick, then tap <b>HIT</b> when the ring closes.</p>
   <p><b>Pass / dig:</b> a ring closes around the ball as it drops toward you. Tap <b>PASS</b> when it closes (it turns green). Perfect timing gives your setter a perfect ball.</p>
   <p><b>Set:</b> push the stick to call the set, then tap <b>SET</b> when the ring closes. Left = outside, Up = quick to the middle, Right = right side, Down = back-row pipe. No direction lets the setter pick.</p>
   <p><b>Spike</b> · Aim the red target with the left stick. Push up for depth or pull down for a tip. Tap <b>SPIKE</b> to lock in your aim. On the wings and in beach mode, tap <b>JUMP</b> as the set rises.</p>
@@ -418,8 +418,8 @@ function hudInfo(st, pid) {
   const oppAttack = st.phase === 'rally' && set && set.team !== p.team;
   const ballMySide = toLocal(p.team, b.x, b.z).lz > 0;
   let action = 'PASS', jump = 'JUMP', hot = false, setDirs = false;
-  if (st.serverId === pid && (st.phase === 'serve' || st.phase === 'pre')) { action = 'SERVE'; info.hint = 'Tap SERVE to toss. The stick aims the serve.'; }
-  else if (st.serverId === pid && st.phase === 'toss') { action = 'HIT'; hot = true; info.hint = 'Tap HIT when the ring closes at the top of the toss.'; }
+  if (st.serverId === pid && (st.phase === 'serve' || st.phase === 'pre')) { action = 'SERVE'; info.hint = 'Move along the end line. Tap SERVE to toss.'; }
+  else if (st.serverId === pid && st.phase === 'toss') { action = 'HIT'; hot = true; info.hint = 'Aim with the stick. Tap HIT when the ring closes.'; }
   else if (autoJump) { action = 'SPIKE'; hot = Math.abs(tm.t) < 0.14; info.hint = 'Aim the red target. Tap SPIKE when the ring closes.'; }
   else if (p.air) { action = 'SPIKE'; hot = true; info.hint = 'Tap SPIKE now. Stick aims, pull down to tip.'; }
   else if (tm && tm.kind === 'set') { action = 'SET'; setDirs = true; info.hint = st.cfg?.beach ? 'Stick picks the set: left, right, up for the middle. No direction: your partner\'s side.' : (st.ts ?? 1) < 0.9 ? 'Slow motion: tap a hitter up top (or push the stick), then SET when the ring closes.' : 'Stick picks the set (names around the stick), then SET when the ring closes.'; }
