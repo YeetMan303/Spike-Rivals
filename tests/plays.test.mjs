@@ -6,7 +6,7 @@ import {
   createMatch, stepMatch, makeRng, LANES, PLAYS, attackOptions, setPlay, currentPlay, setCallOptions,
   setCallDirs, slowMoTarget, timingFor, routeFor, setContactIn,
 } from '../js/sim/match.js';
-import { createSession, advance } from '../js/game/session.js';
+import { createSession, advance, slowMoScale } from '../js/game/session.js';
 import { PRESET_TEAMS, validateTeam } from '../js/data/teams.js';
 import { DT } from '../js/sim/core.js';
 
@@ -98,9 +98,25 @@ test('slow motion while a human setter picks, and the call is honoured', (t) => 
   assert.ok(r.calls >= 3, `calls ${r.calls}`);
   assert.ok(r.humanSets >= 3, `human sets ${r.humanSets}`);
   assert.ok(r.setsAsCalled >= r.humanSets * 0.6, JSON.stringify(r));
-  assert.ok(r.maxSlowReal < 4.6, `slow motion lasted ${r.maxSlowReal}s`);
+  assert.ok(r.maxSlowReal < 2.2, `slow motion lasted ${r.maxSlowReal}s`);
   const off = playFullTeam(21, { slowMo: false });
   assert.equal(off.minTs, 1);
+});
+
+test('set slowdown begins in the final half-second and expires after two real seconds', () => {
+  const state = createMatch([T0, T1]);
+  const s = { state };
+  state.phase = 'rally';
+  state.humans[0] = { hid: 'me' };
+  state.rally.next = { team: 0, kind: 'set', pid: 0, h: 2.35 };
+  state.ball.y = 2.35 + 4.905 * 0.51 ** 2;
+  assert.equal(slowMoTarget(state), 1);
+  state.ball.y = 2.35 + 4.905 * 0.49 ** 2;
+  assert.equal(slowMoTarget(state), 0.25);
+  for (let i = 0; i < 119; i++) slowMoScale(s, DT);
+  assert.equal(s.ts, 0.25);
+  for (let i = 0; i < 12; i++) slowMoScale(s, DT);
+  assert.equal(s.ts, 1);
 });
 
 test('a human middle who jumps before the set gets the quick', (t) => {

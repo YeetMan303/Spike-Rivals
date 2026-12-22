@@ -1,7 +1,7 @@
 // Spikeline Volleyball: music. Four original tracks synthesized live with WebAudio (no audio files),
 // plus "My songs": audio files the player picks on their own device, kept in IndexedDB on that device.
 // Notes are scheduled ahead on the AudioContext clock (lookahead), so frame hitches don't stutter the beat.
-import { onAudioReady, audioCore, noiseFor, setAudioScene, setSfxVolume } from './audio.js';
+import { onAudioReady, audioCore, noiseFor, setAudioScene, setSfxVolume, setSound, soundOn } from './audio.js';
 
 export const AUDIO_DEFAULTS = { music: true, musicVol: 0.6, sfxVol: 0.9, musicSrc: 'builtin', track: 'auto' };
 
@@ -352,7 +352,7 @@ export function nextSong() {
   cur = s; curUrl = URL.createObjectURL(s.blob);
   el.src = curUrl;
   wantSong = true;
-  if (!paused) el.play().catch(() => { /* needs a tap first; the next tap retries */ });
+  if (canPlaySong()) el.play().catch(() => { /* the next tap retries */ });
   notify();
 }
 function stopSong() { wantSong = false; if (audioEl) { audioEl.pause(); } cur = null; if (curUrl) { URL.revokeObjectURL(curUrl); curUrl = ''; } if (audioEl) audioEl.removeAttribute('src'); }
@@ -365,6 +365,7 @@ function notify() { for (const f of listeners) { try { f(); } catch { /* ignore 
 export function onMusicChange(f) { listeners.add(f); return () => listeners.delete(f); }
 
 const useMine = () => A.musicSrc === 'mine' && songs.length > 0;
+const canPlaySong = () => soundOn() && A.music && useMine() && !paused && !document.hidden;
 function wantTrack() {
   if (A.track && A.track !== 'auto' && TRACKS.some((t) => t.id === A.track)) return A.track;
   if (scene === 'menu') return 'lounge';
@@ -381,7 +382,7 @@ function update() {
   if (!core) return;
   routeEl();
   musicLevel();
-  const builtIn = A.music && !paused && !useMine();
+  const builtIn = soundOn() && A.music && !paused && !useMine();
   if (builtIn) {
     const id = wantTrack();
     if (!player || player.track.id !== id) {
@@ -395,21 +396,20 @@ function update() {
     if (timer) { clearInterval(timer); timer = 0; }
   }
   // my songs
-  if (A.music && useMine()) {
+  if (canPlaySong()) {
     if (!cur) nextSong();
-    else if (audioEl) {
-      if (paused || document.hidden) { if (!audioEl.paused) audioEl.pause(); }
-      else if (audioEl.paused && wantSong) audioEl.play().catch(() => {});
-    }
+    else if (audioEl?.paused && wantSong) audioEl.play().catch(() => {});
   } else if (audioEl && !audioEl.paused) audioEl.pause();
 }
 
 /** Apply the settings object (S in main.js). */
 export function applyAudioSettings(S) {
+  if (S.sound !== undefined) setSound(S.sound);
   for (const k of Object.keys(AUDIO_DEFAULTS)) if (S[k] !== undefined) A[k] = S[k];
   setSfxVolume(A.sfxVol);
   loadSongs();
   update();
+  notify();
 }
 /** Every frame from main.js: which screen is showing, so the right music and crowd play. */
 export function audioFrame({ scene: sc = 'menu', beach: b = false, paused: pz = false, phase = '' } = {}) {
@@ -419,14 +419,14 @@ export function audioFrame({ scene: sc = 'menu', beach: b = false, paused: pz = 
   if (pz !== paused) paused = pz;
   setAudioScene({ match: sc === 'match', beach: b, paused: pz, phase });
   if (key !== lastScene) { lastScene = key; update(); return; }
-  if (useMine() && audioEl && audioEl.paused && wantSong && !paused && A.music) update();
+  if (audioEl?.paused && wantSong && canPlaySong()) update();
   pump();
 }
 onAudioReady(() => { routeEl(); update(); });
 if (typeof document !== 'undefined') {
   document.addEventListener('visibilitychange', () => { if (document.hidden && audioEl && !audioEl.paused) audioEl.pause(); else if (!document.hidden) update(); });
   // a tap is what lets a song start on phones: retry a waiting song on the next tap
-  document.addEventListener('pointerup', () => { if (audioEl && audioEl.paused && wantSong && !paused && A.music && useMine()) audioEl.play().catch(() => {}); }, { passive: true });
+  document.addEventListener('pointerup', () => { if (audioEl?.paused && wantSong && canPlaySong()) audioEl.play().catch(() => {}); }, { passive: true });
 }
 /** Test hook. */
 export function musicDebug() {

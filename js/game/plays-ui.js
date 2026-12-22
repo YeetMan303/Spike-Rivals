@@ -1,6 +1,6 @@
 // Spikeline Volleyball: play calling and set calling on the HUD.
 // - a compact "Play: Base ▾" button between points that opens a chooser of plays,
-// - the set picker shown while time slows down for a human setter (one big button per hitter),
+// - compact set calls beside the court, with the jersey number below each route,
 // - the route cue for a human hitter, including automatic middle jumps.
 // Reads the game state only; what the player picks goes back through the callbacks.
 import { PLAYS, currentPlay, setCallOptions, setCallDirs, routeFor, isPlayId } from '../sim/match.js';
@@ -22,15 +22,19 @@ const CSS = `
 .sl-chi{text-align:left;border:1px solid rgba(255,255,255,.14);background:#18304a;color:#dbe8f7;border-radius:10px;padding:7px 9px;cursor:pointer;font:600 11px system-ui,sans-serif;touch-action:manipulation}
 .sl-chi b{display:block;font-size:14px;font-weight:900;color:#fff;margin-bottom:2px}
 .sl-chi.on{background:#ffb703;color:#1a1200;border-color:#ffe08a}.sl-chi.on b{color:#1a1200}
-.sl-setpick{position:absolute;top:calc(max(6px,env(safe-area-inset-top)) + 46px);left:50%;transform:translateX(-50%);display:none;flex-direction:column;align-items:center;gap:5px;pointer-events:none;width:min(640px,64vw);padding:5px 8px 7px;border-radius:14px;background:rgba(8,16,28,.6);z-index:2}
-.sl-setpick.on{display:flex}
-.sl-sptitle{font:900 12px system-ui,sans-serif;letter-spacing:1.5px;color:#9fe0ff;text-shadow:0 1px 3px #000}
-.sl-sprow{display:flex;flex-wrap:wrap;justify-content:center;gap:6px;pointer-events:auto}
-.sl-spb{min-width:96px;padding:9px 12px;border-radius:12px;border:2px solid rgba(255,255,255,.55);background:rgba(20,70,140,.88);color:#fff;font:900 15px system-ui,sans-serif;
-  cursor:pointer;touch-action:manipulation;box-shadow:0 3px 10px rgba(0,0,0,.45);white-space:nowrap}
-.sl-spb small{display:block;font-weight:700;font-size:10px;color:#cfe8ff}
-.sl-spb.back{background:rgba(60,60,120,.88)}
+.sl-setpick{position:absolute;top:max(8px,env(safe-area-inset-top));right:calc(max(8px,env(safe-area-inset-right)) + 48px);
+  display:none;grid-template-columns:repeat(2,54px);gap:4px;pointer-events:none}
+.sl-setpick.on{display:grid}
+.sl-spb{height:44px;padding:0;border-radius:10px;border:1px solid #79c5f0;background:rgba(10,41,72,.94);color:#fff;
+  font:800 13px/16px system-ui,sans-serif;cursor:pointer;pointer-events:auto;touch-action:manipulation;white-space:nowrap}
+.sl-spb small{display:block;font:700 10px/12px system-ui,sans-serif;color:#bddaf4}
+.sl-spb.back{background:rgba(45,36,83,.94);border-color:#c4b4ff}
 .sl-spb.on{background:#ffb703;color:#1a1200;border-color:#fff}.sl-spb.on small{color:#3a2a00}
+@media (max-height:310px){.sl-setpick{grid-template-columns:repeat(2,46px)}.sl-spb{height:36px}}
+@media (orientation:portrait) and (max-width:520px){
+  .sl-setpick{right:50%;transform:translateX(50%);grid-template-columns:none;grid-auto-flow:column;grid-auto-columns:clamp(44px,13vw,54px)}
+  .sl-spb{height:40px;font-size:12px}
+}
 .sl-route{position:absolute;left:50%;bottom:calc(max(10px,env(safe-area-inset-bottom)) + 44px);transform:translateX(-50%);max-width:50%;text-align:center;
   font:800 12px system-ui,sans-serif;color:#ffe08a;text-shadow:0 1px 3px #000;display:none}
 .sl-route.on{display:block}
@@ -44,7 +48,7 @@ export function createPlaysUi(root, { onOpen, onClose, onPlay, onCall } = {}) {
   const el = document.createElement('div'); el.className = 'sl-plays';
   el.innerHTML = `
     <div class="sl-playbtn" title="Choose your play"></div>
-    <div class="sl-setpick"><div class="sl-sptitle">SLOW MOTION · PICK THE SET, THEN TAP SET ON THE RING</div><div class="sl-sprow"></div></div>
+    <div class="sl-setpick" role="group" aria-label="Set to hitter"></div>
     <div class="sl-route"></div>
     <div class="sl-chooser"><div class="sl-chbox">
       <div class="sl-chhead">Choose your play <small></small><button type="button" class="sl-chx">Done</button></div>
@@ -52,12 +56,12 @@ export function createPlaysUi(root, { onOpen, onClose, onPlay, onCall } = {}) {
   root.appendChild(el);
   const $ = (s) => el.querySelector(s);
   const pbtn = $('.sl-playbtn'), chooser = $('.sl-chooser'), list = $('.sl-chlist'), note = $('.sl-chhead small');
-  const pick = $('.sl-setpick'), ptitle = $('.sl-sptitle'), row = $('.sl-sprow'), route = $('.sl-route');
+  const pick = $('.sl-setpick'), route = $('.sl-route');
   let open = false, cur = 'base', pendingPlay = null, picked = null, pickKey = '', rowKey = '', chooserNote = '';
   const out = { play: null, call: null };   // picks waiting to go into the next input
 
   function stop(e) { e.stopPropagation(); }
-  for (const n of [pbtn, chooser, row]) { n.addEventListener('pointerdown', stop); n.addEventListener('touchstart', stop, { passive: true }); }
+  for (const n of [pbtn, chooser, pick]) { n.addEventListener('pointerdown', stop); n.addEventListener('touchstart', stop, { passive: true }); }
 
   function buildList() {
     list.replaceChildren();
@@ -95,24 +99,25 @@ export function createPlaysUi(root, { onOpen, onClose, onPlay, onCall } = {}) {
     const n = st.rally?.next;
     const mySet = p && st.phase === 'rally' && n && n.kind === 'set' && n.pid === pid;
     const k = mySet ? `${st.score}|${st.rally.crossed || 0}|${st.ball.touchTeam}|${st.ball.touches}` : '';
-    if (k !== pickKey) { pickKey = k; picked = null; }
+    if (k !== pickKey) { pickKey = k; picked = null; rowKey = ''; }
     const showPick = mySet && (opts.slow || picked) && !p.air;
     if (showPick) {
       const callOpts = setCallOptions(st, pid);
       const rk = callOpts.map((o) => `${o.lane}:${o.hitter}`).join(',') + '|' + picked;
       if (rk !== rowKey) {
-        rowKey = rk; row.replaceChildren();
+        rowKey = rk; pick.replaceChildren();
         for (const o of callOpts) {
           const b = document.createElement('button'); b.type = 'button';
           b.className = `sl-spb${o.back ? ' back' : ''}${picked === o.lane ? ' on' : ''}`;
           b.append(o.call);
-          const sm = document.createElement('small'); sm.textContent = `#${o.num} ${o.name}`; b.appendChild(sm);
+          b.setAttribute('aria-label', `${o.call}, #${o.num} ${o.name}`);
+          b.setAttribute('aria-pressed', String(picked === o.lane));
+          const sm = document.createElement('small'); sm.textContent = `#${o.num}`; b.appendChild(sm);
           b.addEventListener('click', () => { picked = o.lane; out.call = o.lane; onCall?.(o.lane); rowKey = ''; });
-          row.appendChild(b);
+          pick.appendChild(b);
         }
       }
     }
-    if (showPick) { const t = picked ? 'CALLED · NOW TAP SET WHEN THE RING CLOSES' : 'SLOW MOTION · PICK THE SET, THEN TAP SET ON THE RING'; if (ptitle.textContent !== t) ptitle.textContent = t; }
     pick.classList.toggle('on', !!showPick);
 
     let rt = null;
@@ -123,7 +128,8 @@ export function createPlaysUi(root, { onOpen, onClose, onPlay, onCall } = {}) {
       const txt = `Your route: ${rt.name}${via}. ${rt.tip ? rt.tip.charAt(0).toUpperCase() + rt.tip.slice(1) : ''}`;
       if (route.textContent !== txt) route.textContent = txt;
     }
-    route.classList.toggle('on', !!rt && !showPick);
+    const receiving = n && ['pass', 'dig', 'leave'].includes(n.kind);
+    route.classList.toggle('on', !!rt && !showPick && !receiving);
   }
   function hideAll() { pbtn.classList.remove('on'); pick.classList.remove('on'); route.classList.remove('on'); }
 

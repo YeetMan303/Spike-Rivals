@@ -8,21 +8,44 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="format-detection" content="telephone=no">
 <title>Spikeline Volleyball</title>
+<!-- Refresh the entire updated module graph together for returning players. -->
+<script type="importmap">
+{
+  "imports": {
+    "./js/main.js": "./js/main.js?v=dive-3",
+    "./js/data/teams.js": "./js/data/teams.js?v=middle-1",
+    "./js/game/audio.js": "./js/game/audio.js?v=dive-3",
+    "./js/game/audio-settings.js": "./js/game/audio-settings.js?v=dive-3",
+    "./js/game/music.js": "./js/game/music.js?v=dive-3",
+    "./js/game/controls.js": "./js/game/controls.js?v=dive-3",
+    "./js/game/hud.js": "./js/game/hud.js?v=dive-3",
+    "./js/game/plays-ui.js": "./js/game/plays-ui.js?v=dive-3",
+    "./js/game/session.js": "./js/game/session.js?v=dive-3",
+    "./js/net/net.js": "./js/net/net.js?v=dive-3",
+    "./js/render/arena.js": "./js/render/arena.js?v=middle-1",
+    "./js/render/athlete.js": "./js/render/athlete.js?v=dive-3",
+    "./js/render/renderer.js": "./js/render/renderer.js?v=middle-1",
+    "./js/sim/core.js": "./js/sim/core.js?v=middle-1",
+    "./js/sim/match.js": "./js/sim/match.js?v=dive-3",
+    "./js/ui/teambuilder.js": "./js/ui/teambuilder.js?v=middle-1"
+  }
+}
+</script>
 <!-- start all module downloads at once instead of one import level at a time (three.js is ~690 KB) -->
-<link rel="modulepreload" href="./js/main.js">
+<link rel="modulepreload" href="./js/main.js?v=dive-3">
 <link rel="modulepreload" href="./lib/three.module.min.js">
-<link rel="modulepreload" href="./js/render/renderer.js">
-<link rel="modulepreload" href="./js/render/arena.js">
-<link rel="modulepreload" href="./js/render/athlete.js">
+<link rel="modulepreload" href="./js/render/renderer.js?v=middle-1">
+<link rel="modulepreload" href="./js/render/arena.js?v=middle-1">
+<link rel="modulepreload" href="./js/render/athlete.js?v=dive-3">
 <link rel="modulepreload" href="./js/render/effects.js">
 <link rel="modulepreload" href="./js/render/textures.js">
 <link rel="modulepreload" href="./js/render/geo.js">
 <link rel="modulepreload" href="./js/render/beach.js">
-<link rel="modulepreload" href="./js/sim/match.js">
-<link rel="modulepreload" href="./js/sim/core.js">
-<link rel="modulepreload" href="./js/game/session.js">
-<link rel="modulepreload" href="./js/data/teams.js">
-<link rel="modulepreload" href="./js/ui/teambuilder.js">
+<link rel="modulepreload" href="./js/sim/match.js?v=dive-3">
+<link rel="modulepreload" href="./js/sim/core.js?v=middle-1">
+<link rel="modulepreload" href="./js/game/session.js?v=dive-3">
+<link rel="modulepreload" href="./js/data/teams.js?v=middle-1">
+<link rel="modulepreload" href="./js/ui/teambuilder.js?v=middle-1">
 <meta name="claude:search" content="Spikeline Volleyball: a 3D mobile volleyball game with full-team or position-lock play, custom teams and jerseys, bots, and online multiplayer with room codes.">
 <style>
   html,body{margin:0;height:100%;background:#0b1626;overflow:hidden;overscroll-behavior:none;-webkit-tap-highlight-color:transparent;touch-action:none}
@@ -266,25 +289,6 @@
 })();
 </script>
 <script nomodule>window.__slBoot && window.__slBoot.fail('old', 'no ES module support');</script>
-<!-- Refresh the entire updated module graph together for returning players. -->
-<script type="importmap">
-{
-  "imports": {
-    "./js/main.js": "./js/main.js?v=serve-2",
-    "./js/data/teams.js": "./js/data/teams.js?v=middle-1",
-    "./js/game/controls.js": "./js/game/controls.js?v=middle-1",
-    "./js/game/plays-ui.js": "./js/game/plays-ui.js?v=middle-1",
-    "./js/game/session.js": "./js/game/session.js?v=middle-1",
-    "./js/net/net.js": "./js/net/net.js?v=serve-2",
-    "./js/render/arena.js": "./js/render/arena.js?v=middle-1",
-    "./js/render/athlete.js": "./js/render/athlete.js?v=middle-1",
-    "./js/render/renderer.js": "./js/render/renderer.js?v=middle-1",
-    "./js/sim/core.js": "./js/sim/core.js?v=middle-1",
-    "./js/sim/match.js": "./js/sim/match.js?v=serve-2",
-    "./js/ui/teambuilder.js": "./js/ui/teambuilder.js?v=middle-1"
-  }
-}
-</script>
 <script type="module">
   const B = window.__slBoot || { fail() {}, ready() {} };
   B.started = true;

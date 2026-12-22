@@ -161,23 +161,32 @@ const tsOf = (m) => Math.max(0.05, Math.min(1, num(m.st.ts, 1)));
 // Guests send absolute state with running counters for presses, so a dropped message loses nothing.
 export function makeInputSender() {
   const c = { a: 0, j: 0, s: 0, l: 0, err: undefined, seq: 0 };
-  const calls = { pl: null, c: null };   // [counter, value]: the play call and the set call
+  const calls = { pl: null, c: null, dive: null };
   return {
     press(kind, err, sx, sy) {
       if (kind === 'action') { c.a++; c.err = err; c.aim = Number.isFinite(sx) && Number.isFinite(sy) ? [r2(sx), r2(sy)] : null; }
       else if (kind === 'jump') c.j++;
+      else if (kind === 'dive') calls.dive = [(calls.dive?.[0] || 0) + 1, r2(sx ?? 0), r2(sy ?? 0)];
       else if (kind === 'switch') c.s++;
       else if (kind === 'lock') c.l++;
     },
     play(id) { calls.pl = [(calls.pl?.[0] || 0) + 1, String(id).slice(0, 8)]; },
     call(lane) { calls.c = [(calls.c?.[0] || 0) + 1, String(lane).slice(0, 4)]; },
-    packet(sx, sy, cs) { c.seq++; const pk = { k: c.seq, sx: r2(sx), sy: r2(sy), a: c.a, j: c.j, s: c.s, l: c.l, e: c.err === undefined ? null : r3(c.err), cs: r3(cs) }; if (c.aim) pk.aim = c.aim; if (calls.pl) pk.pl = calls.pl; if (calls.c) pk.c = calls.c; return pk; },
+    packet(sx, sy, cs) {
+      c.seq++;
+      const pk = { k: c.seq, sx: r2(sx), sy: r2(sy), a: c.a, j: c.j, s: c.s, l: c.l, e: c.err === undefined ? null : r3(c.err), cs: r3(cs) };
+      if (c.aim) pk.aim = c.aim;
+      if (calls.pl) pk.pl = calls.pl;
+      if (calls.c) pk.c = calls.c;
+      if (calls.dive) pk.dive = calls.dive;
+      return pk;
+    },
   };
 }
 // Host side: turn a guest's latest packet into one step's raw input (edges fire once).
 export function makeInputReader() {
   let seen = null, latest = null;
-  const callSeen = { pl: 0, c: 0 };
+  const callSeen = { pl: 0, c: 0, dive: 0 };
   return {
     take(pk) { if (pk && typeof pk === 'object' && (!latest || num(pk.k) > num(latest.k))) latest = pk; },
     raw() {
@@ -199,6 +208,12 @@ export function makeInputReader() {
       if (num(L.l) > seen.l) out.lock = true;
       seen = { a: num(L.a), j: num(L.j), s: num(L.s), l: num(L.l) };
       readCalls(L, out, callSeen);
+      if (Array.isArray(L.dive) && num(L.dive[0]) > callSeen.dive) {
+        callSeen.dive = L.dive[0];
+        out.dive = true;
+        out.diveSx = clamp(num(L.dive[1]), -1, 1);
+        out.diveSy = clamp(num(L.dive[2]), -1, 1);
+      }
       return out;
     },
     cs() { return latest ? num(latest.cs) : null; },

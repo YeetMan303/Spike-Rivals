@@ -1,6 +1,7 @@
 // Spikeline Volleyball: synthesized sound (no audio files). unlockAudio() runs on the first tap.
 // Routing: sfx bus (ball, whistle, crowd) + music bus (music.js) -> duck -> master -> soft limiter -> speakers.
 let ctx = null, chain = null, enabled = true, sfxVol = 0.9, unlocked = false;
+const MASTER_LEVEL = 0.9;
 const readyCbs = [];
 let venue = 'indoor';            // 'indoor' | 'beach': floor sound and crowd bed
 let rallyHits = 0, oohAt = 0;    // touches since the serve, for crowd swell and the long-rally "ooh"
@@ -9,7 +10,7 @@ let rallyHits = 0, oohAt = 0;    // touches since the serve, for crowd swell and
 export function buildChain(c) {
   const limiter = c.createDynamicsCompressor();
   limiter.threshold.value = -9; limiter.knee.value = 6; limiter.ratio.value = 12; limiter.attack.value = 0.003; limiter.release.value = 0.18;
-  const master = c.createGain(); master.gain.value = 0.9;
+  const master = c.createGain(); master.gain.value = enabled ? MASTER_LEVEL : 0;
   master.connect(limiter); limiter.connect(c.destination);
   const sfx = c.createGain(); sfx.gain.value = sfxVol; sfx.connect(master);
   const duck = c.createGain(); duck.connect(master);
@@ -61,7 +62,11 @@ if (typeof document !== 'undefined') {
   });
 }
 
-export function setSound(on) { enabled = !!on; if (!enabled) setCrowdBed(false); }
+export function setSound(on) {
+  enabled = !!on;
+  if (chain) chain.master.gain.setValueAtTime(enabled ? MASTER_LEVEL : 0, ctx.currentTime);
+  if (!enabled) setCrowdBed(false);
+}
 export function soundOn() { return enabled; }
 export function setSfxVolume(v) {
   sfxVol = Math.max(0, Math.min(1, +v || 0));

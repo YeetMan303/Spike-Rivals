@@ -130,6 +130,11 @@ export function toSimInputs(s, raw) {
     const sg = sideSign(c.team);
     out[c.pid] = { mx: sg * (r.sx || 0), mz: -sg * (r.sy || 0), sx: r.sx || 0, sy: r.sy || 0, action: !!r.action, jump: !!r.jump, err: r.err };
     if (r.play) out[c.pid].play = r.play;
+    if (r.dive) {
+      out[c.pid].dive = true;
+      out[c.pid].diveX = sg * (r.diveSx ?? r.sx ?? 0);
+      out[c.pid].diveZ = -sg * (r.diveSy ?? r.sy ?? 0);
+    }
     if (r.action) {
       out[c.pid].actionSx = r.actionSx ?? r.sx;
       out[c.pid].actionSy = r.actionSy ?? r.sy;
@@ -165,17 +170,20 @@ export function advance(s, dt, getRaw) {
   while (s.acc >= DT) { stepSession(s, i === 0 ? first : getRaw(i)); i++; s.acc -= DT; }
   return s.frameEvents;
 }
-const EDGES = ['action', 'jump', 'switch', 'lock'];
+const EDGES = ['action', 'jump', 'dive', 'switch', 'lock'];
 const CALLS = ['play', 'call'];   // play call and set call: values sent once, like edges
 
-// Set slow motion: ease the time scale toward the sim's target (down fast, back up over ~0.3 s),
-// at most about 4 real seconds per slow-down. Writes the scale to state.ts (sent to guests).
+// Ease into the last half-second of the pass and recover in 0.15 s.
+// Cap the choice at two real seconds. Guests receive the host's scale.
 export function slowMoScale(s, realDt) {
   const st = s.state;
   let tgt = slowMoTarget(st);
-  if (tgt < 1) { s.slowReal = (s.slowReal || 0) + realDt; if (s.slowReal > 4) tgt = 1; } else s.slowReal = 0;
+  if (tgt < 1) {
+    s.slowReal = (s.slowReal || 0) + realDt;
+    if (s.slowReal > 2) tgt = 1;
+  } else s.slowReal = 0;
   const cur = s.ts ?? 1;
-  const ts = tgt < cur ? Math.max(tgt, cur - realDt * 6) : Math.min(tgt, cur + realDt * 2.5);
+  const ts = tgt < cur ? Math.max(tgt, cur - realDt * 12) : Math.min(tgt, cur + realDt * 5);
   s.ts = ts; st.ts = ts;
   return ts;
 }
@@ -184,6 +192,10 @@ function mergeEdges(held, raw) {
   const out = { ...(raw || {}) };
   for (const [hid, h] of Object.entries(held)) {
     const r = { ...(out[hid] || { sx: h.sx, sy: h.sy }) };
+    if (h.dive && !r.dive) {
+      r.diveSx = h.diveSx ?? h.sx;
+      r.diveSy = h.diveSy ?? h.sy;
+    }
     if (h.action && !r.action) {
       r.actionSx = h.actionSx ?? h.sx;
       r.actionSy = h.actionSy ?? h.sy;

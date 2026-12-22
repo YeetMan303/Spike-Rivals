@@ -3,13 +3,13 @@ import { createRenderer } from './render/renderer.js';
 import { allTeams, getTeam, teamOverall, PRESET_TEAMS, validateTeam, teamDivision } from './data/teams.js';
 import { openTeamBuilder, drawJersey } from './ui/teambuilder.js';
 import { createSession, advance, POSITIONS, setLag, removeHuman } from './game/session.js';
-import { timingFor, landingSpot, aimPoint, middleAttack } from './sim/match.js';
+import { timingFor, landingSpot, aimPoint, middleAttack, canDive } from './sim/match.js';
 import { toLocal, netHeight } from './sim/core.js';
 import { createControls } from './game/controls.js';
 import { createHud, canFullscreen } from './game/hud.js'; // [mobile] canFullscreen
 import { createPlaysUi } from './game/plays-ui.js';
 import { PLAYS, isPlayId, setPlay } from './sim/match.js';
-import { unlockAudio, setSound, playEvents, sfx } from './game/audio.js';
+import { unlockAudio, playEvents, sfx } from './game/audio.js';
 // [audio] music engine + Music & sound settings (js/game/music.js, js/game/audio-settings.js)
 import { AUDIO_DEFAULTS, applyAudioSettings, audioFrame } from './game/music.js';
 import { audioSettings } from './game/audio-settings.js';
@@ -36,7 +36,6 @@ function syncTeams() {
   S.oppTeam = teamFor(S.oppTeam, S.division, 1).id;
 }
 const save = () => { try { localStorage.setItem(LS, JSON.stringify(S)); } catch { /* ignore */ } };
-setSound(S.sound);
 applyAudioSettings(S); // [audio]
 
 const LENGTHS = {
@@ -282,6 +281,7 @@ function howTo(back) {
   <p><b>Move</b> with the stick on the left side of the screen (or WASD / arrows). With auto-move on, your player runs to the right spot when you let go.</p>
   <p><b>Serve</b> · Move left or right behind the end line. Tap <b>SERVE</b> to toss, aim with the stick, then tap <b>HIT</b> when the ring closes.</p>
   <p><b>Pass / dig:</b> a ring closes around the ball as it drops toward you. Tap <b>PASS</b> when it closes (it turns green). Perfect timing gives your setter a perfect ball.</p>
+  <p><b>Dive</b> · For a ball out of reach, tap <b>DIVE</b> just before it drops. Push the stick toward the ball or leave it centered to dive toward its path. Your player digs on contact and takes a moment to get up.</p>
   <p><b>Set:</b> push the stick to call the set, then tap <b>SET</b> when the ring closes. Left = outside, Up = quick to the middle, Right = right side, Down = back-row pipe. No direction lets the setter pick.</p>
   <p><b>Spike</b> · Aim the red target with the left stick. Push up for depth or pull down for a tip. Tap <b>SPIKE</b> to lock in your aim. On the wings and in beach mode, tap <b>JUMP</b> as the set rises.</p>
   <p><b>Plays:</b> pick your team's play before the match, and between points with the <b>Play ▾</b> button at the top. Each play gives your hitters a route: 4, Hut and Go on the left; 1, Back 1, 3 (Shoot), Slide and 2 in the middle; 5 and Red on the right; Pipe and D from the back row. The route shows at the bottom of the screen.</p>
@@ -291,7 +291,7 @@ function howTo(back) {
   <p><b>Full team:</b> you jump to whoever should play the ball next. <b>SWITCH</b> moves you to another player, <b>LOCK</b> keeps you on the player you are on.</p>
   <p><b>Beach 2v2:</b> two players a side on a smaller sand court. Whoever doesn't pass sets, and the passer attacks. Setting: stick left or right picks the side, up for the middle; no direction sets the side your partner passed from. The block counts as a touch, and partners take turns serving.</p>
   <p><b>Online:</b> one person hosts and shares the 4-letter code. Each player picks a side and either full team or one position. Bots fill every other spot.</p>
-  <p class="dim">Keyboard: Space = action, K = jump, Q = switch, L = lock, P = pause.</p>`;
+  <p class="dim">Keyboard · Space = action, K = jump, F = dive, Q = switch, L = lock, P = pause.</p>`;
   body.appendChild(t);
   show(p);
 }
@@ -299,7 +299,11 @@ function howTo(back) {
 // ---------- settings
 function settings(back) {
   const { p, body } = panel('Settings', back);
-  body.appendChild(row('Sound', seg([['on', 'On'], ['off', 'Off']], S.sound ? 'on' : 'off', (k) => { S.sound = k === 'on'; setSound(S.sound); save(); })));
+  body.appendChild(row('Sound', seg([['on', 'On'], ['off', 'Off']], S.sound ? 'on' : 'off', (k) => {
+    S.sound = k === 'on';
+    applyAudioSettings(S);
+    save();
+  })));
   body.appendChild(row('Graphics', seg([['auto', 'Auto'], ['high', 'High'], ['medium', 'Medium'], ['low', 'Low (faster)']], S.quality, (k) => { S.quality = k; save(); try { renderer?.setQuality(k === 'auto' && autoQuality() === 'low' ? 'low' : k); } catch { /* ignore */ } })));
   body.appendChild(row('Landing spot ring', seg([['off', 'Off (read the ball)'], ['on', 'Show']], S.guide ? 'on' : 'off', (k) => { S.guide = k === 'on'; save(); })));
   body.appendChild(row('Move assist', seg([['off', 'Off'], ['on', 'On (easier)']], S.assist ? 'on' : 'off', (k) => { S.assist = k === 'on'; save(); if (game?.kind === 'local') game.s.state.cfg.autoMove = S.assist; })));
@@ -390,15 +394,15 @@ function onEvents(evs, st, myPid) {
   playEvents(evs, game ? game.myTeam : 0, [myPid]);
   if (!game) return;
   for (const e of evs) {
-    if (e.type === 'timing' && e.pid === myPid) hud.flash(e.label, e.q > 0.85 ? 'good' : e.q > 0.5 ? 'gold' : 'bad', '', 0.8);
+    if (e.type === 'timing' && e.pid === myPid) hud.callout(e.label, e.q > 0.85 ? 'good' : e.q > 0.5 ? 'info' : 'bad', 0.8);
     else if (e.type === 'point') {
       const mine = e.team === game.myTeam;
       hud.flash(mine ? 'POINT' : 'THEIR POINT', mine ? 'good' : 'bad', e.reason || '', 1.6);
       if (/Kill|Stuff|Ace/.test(e.reason || '')) camShake = Math.max(camShake, 0.5);
     } else if (e.type === 'set') hud.flash(`${st.teams[e.team]?.abbr} take the set`, 'gold', `${e.score?.[0]}-${e.score?.[1]}`, 3);
     else if (e.type === 'match') hud.flash(e.team === game.myTeam ? 'YOU WIN!' : 'MATCH OVER', e.team === game.myTeam ? 'good' : 'bad', '', 3);
-    else if (e.type === 'msg') hud.callout(String(e.text || ''), e.tone === 'good', 1.6);
-    else if (e.type === 'callout' && e.pid === myPid) hud.callout(String(e.text || ''), true, 2);
+    else if (e.type === 'msg') hud.callout(String(e.text || ''), e.tone);
+    else if (e.type === 'callout' && e.pid === myPid) hud.callout(String(e.text || ''), 'good');
     else if (e.type === 'hit' && (e.kind === 'spike' || e.kind === 'block') && (e.power ?? 0) > 0.7) camShake = Math.max(camShake, 0.35);
   }
 }
@@ -422,7 +426,12 @@ function hudInfo(st, pid) {
   else if (st.serverId === pid && st.phase === 'toss') { action = 'HIT'; hot = true; info.hint = 'Aim with the stick. Tap HIT when the ring closes.'; }
   else if (autoJump) { action = 'SPIKE'; hot = Math.abs(tm.t) < 0.14; info.hint = 'Aim the red target. Tap SPIKE when the ring closes.'; }
   else if (p.air) { action = 'SPIKE'; hot = true; info.hint = 'Tap SPIKE now. Stick aims, pull down to tip.'; }
-  else if (tm && tm.kind === 'set') { action = 'SET'; setDirs = true; info.hint = st.cfg?.beach ? 'Stick picks the set: left, right, up for the middle. No direction: your partner\'s side.' : (st.ts ?? 1) < 0.9 ? 'Slow motion: tap a hitter up top (or push the stick), then SET when the ring closes.' : 'Stick picks the set (names around the stick), then SET when the ring closes.'; }
+  else if (tm && tm.kind === 'set') {
+    action = 'SET';
+    setDirs = true;
+    info.hint = st.cfg?.beach ? 'Aim left, right or up for middle. Center sets your partner’s side.'
+      : (st.ts ?? 1) < 0.9 ? 'Pick a hitter. Tap SET when the ring closes.' : 'Aim with the stick. Tap SET when the ring closes.';
+  }
   else if (tm && tm.kind === 'free') { action = 'BUMP'; info.hint = 'Third touch: tap to send it over.'; }
   else if (mineNext && n.kind === 'dig') action = 'DIG';
   if (myAttack && !p.air && !autoJump) { jump = 'JUMP'; info.hint = 'Set to you: tap JUMP as the set rises, then SPIKE at the top.'; }
@@ -438,7 +447,7 @@ function hudInfo(st, pid) {
   const tp = renderer.project(p.x, p.y + 2.35, p.z);
   const r = st.teams[p.team].roster[p.ri];
   if (tp.visible) info.tag = { x: tp.x, y: tp.y, html: `<b>#${esc(r?.num ?? '')}</b> ${esc(r?.name ?? '')} · ${esc(st.cfg?.beach ? `P${p.ri + 1}` : POSNAME[r?.pos] ? r.pos : '')}${st.humans[pid]?.lock ? ' 🔒' : ''}` };
-  return { info, labels: { action, jump, actionHot: hot, setDirs, autoJump, aimDirs: myAttack && (p.air || autoJump) } };
+  return { info, labels: { action, jump, actionHot: hot, setDirs, autoJump, canDive: canDive(st, p), aimDirs: myAttack && (p.air || autoJump) } };
 }
 
 // ---------------------------------------------------------------- play calls
@@ -781,6 +790,7 @@ function guestTick(input, nowS) {
     net.sender.press('action', err, input.actionSx, input.actionSy);
   }
   if (input.jump) net.sender.press('jump');
+  if (input.dive) net.sender.press('dive', undefined, input.diveSx, input.diveSy);
   if (input.switch) net.sender.press('switch');
   if (input.lock) net.sender.press('lock');
   const pk0 = playsUi.takeInput();

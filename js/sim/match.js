@@ -103,7 +103,7 @@ export function createMatch(teams, cfg = {}, seed = Date.now() & 0xffff) {
         anim: 'idle', animT: 0, speed: 0, onCourt: true, slot: -1,
         tx: 0, tz: 0, air: false, jumpT: 0, takeoffLz: 9, jumpMax: jumpHeight(rt.jump ?? 6),
         reach: standReach(h), top: runSpeed(rt.speed ?? 6), r: { serve: 6, pass: 6, set: 6, attack: 6, block: 6, jump: 6, speed: 6, ...rt },
-        plan: null, pend: null, cool: 0, hitArmed: 0, aimLx: 0, aimLz: 0,
+        plan: null, pend: null, dive: null, cool: 0, hitArmed: 0, aimLx: 0, aimLz: 0,
       });
     }
   }
@@ -164,7 +164,7 @@ function enterPre(state, first = false) {
   const b = state.ball;
   Object.assign(b, { vx: 0, vy: 0, vz: 0, heldBy: server.id, touchTeam: -1, touches: 0, lastId: -1, lastTeam: -1, lastKind: '', served: false, bounces: 0, visible: true, spin: 0 });
   state.rally.next = null; state.rally.set = null;
-  for (const p of state.players) { p.plan = null; p.pend = null; p.hitArmed = 0; p.air = false; p.y = 0; p.vy = 0; }
+  for (const p of state.players) { p.plan = null; p.pend = null; p.dive = null; p.hitArmed = 0; p.air = false; p.y = 0; p.vy = 0; }
   if (first) {
     for (const p of state.players) { const f = formationSpot(state, p); p.x = f.x; p.z = f.z; }
   }
@@ -296,6 +296,11 @@ function handleHumanInput(state, p, inp, rng) {
   p.aimLx = clamp(inp.sx || 0, -1, 1); p.aimLz = clamp(inp.sy || 0, -1, 1);
   if (inp.play || inp.call) humanCalls(state, p, inp);
   const b = state.ball;
+  if (p.dive) return;
+  if (inp.dive && canDive(state, p)) {
+    startDive(state, p, inp);
+    return;
+  }
   const middle = middleAttack(state, p.id);
   if (inp.jump && !middle && !p.air && p.onCourt && p.cool <= 0) {
     if (state.phase === 'rally' || (state.phase === 'toss' && p.id !== state.serverId)) {
@@ -501,10 +506,74 @@ function handPoint(p, extra = 0.3) {
   return { x: p.x + 0.18 * s, y: p.reach + p.y + 0.12, z: p.z - s * extra };
 }
 
+// A dive commits to one direction. The platform reaches ahead of the
+// player's hips during the slide, then pulls back for the recovery.
+const DIVE_DURATION = 0.9;
+export function canDive(state, p) {
+  const n = state.rally.next;
+  return state.phase === 'rally' && p.onCourt && !p.air && !p.dive && p.anim !== 'dive'
+    && n?.team === p.team && (n.kind === 'pass' || n.kind === 'dig' || n.kind === 'leave');
+}
+
+function startDive(state, p, inp) {
+  const b = state.ball;
+  const t = Math.max(0, timeToHeightDown(b, 0.42) ?? 0);
+  const target = ballAt(b, t);
+  let dx = inp.diveX ?? inp.mx ?? 0, dz = inp.diveZ ?? inp.mz ?? 0;
+  if (hyp(dx, dz) < 0.2) { dx = target.x - p.x; dz = target.z - p.z; }
+  const length = hyp(dx, dz);
+  if (length < 0.01) { dx = 0; dz = -sideSign(p.team); }
+  else { dx /= length; dz /= length; }
+  const reach = (target.x - p.x) * dx + (target.z - p.z) * dz;
+  const lag = state.humans[p.id]?.remote ? clamp(state.humans[p.id].lag ?? 0, 0, 0.18) : 0;
+  p.dive = { dx, dz, x: p.x, z: p.z, slide: clamp(reach - 0.85, 0.4, 2.35),
+    lastId: b.lastId, lastKind: b.lastKind, played: false };
+  p.plan = p.pend = null;
+  p.hitArmed = 0;
+  p.blocking = false;
+  p.face = Math.atan2(-dx, -dz);
+  setAnim(p, 'dive');
+  p.animT = lag;
+  p.cool = DIVE_DURATION - lag;
+}
+
+function slidePlayer(p, dt) {
+  const d = p.dive;
+  const t = clamp((p.animT + dt) / 0.48, 0, 1);
+  const distance = d.slide * (1 - (1 - t) ** 2);
+  const sign = sideSign(p.team);
+  const x = clamp(d.x + d.dx * distance, -8.5, 8.5);
+  const z = sign * clamp(sign * (d.z + d.dz * distance), 0.3, 13);
+  p.vx = (x - p.x) / dt;
+  p.vz = (z - p.z) / dt;
+  p.x = x; p.z = z;
+  p.speed = hyp(p.vx, p.vz);
+  if (p.animT >= DIVE_DURATION) {
+    p.dive = null;
+    setAnim(p, 'ready');
+  }
+}
+
+function tryDive(state, p, prev, rng) {
+  const d = p.dive, b = state.ball;
+  if (d.played || d.lastId !== b.lastId || d.lastKind !== b.lastKind || b.vy >= 0) return false;
+  if (p.animT < 0.05 || p.animT > 0.5 || b.y > 0.65 || prev.y < BALL_R) return false;
+  const platform = clamp(p.animT / 0.18, 0, 1) * 1.05;
+  const gap = hyp(b.x - p.x - d.dx * platform, b.z - p.z - d.dz * platform);
+  if (gap > 0.78 || b.z * sideSign(p.team) < 0) return false;
+  d.played = true;
+  const quality = clamp(0.68 + 0.2 * skill(p.r.pass) - gap * 0.34 - Math.abs(p.animT - 0.26) * 0.8, 0.34, 0.9);
+  b.y = Math.max(b.y, BALL_R);
+  playTouch(state, p, 'dig', quality, rng);
+  emit(state, { type: 'timing', pid: p.id, q: quality, label: 'DIVE SAVE' });
+  return true;
+}
+
 // ---------------------------------------------------------------- movement
 function movePlayers(state, inputs, dt) {
   const b = state.ball;
   for (const p of state.players) {
+    if (p.dive) { slidePlayer(p, dt); continue; }
     if (p.air) {
       p.vy -= G * dt; p.y += p.vy * dt; p.jumpT += dt;
       p.x += p.vx * dt; p.z += p.vz * dt;
@@ -684,7 +753,7 @@ function point(state, winner, reason, isError = false) {
   for (const p of state.players) {
     if (!p.onCourt) continue;
     p.plan = null; p.pend = null;
-    if (!p.air) setAnim(p, p.team === winner ? 'celebrate' : 'sad');
+    if (!p.air && !p.dive) setAnim(p, p.team === winner ? 'celebrate' : 'sad');
   }
   // set / match end check happens in afterPoint so the point can be shown first
 }
@@ -779,6 +848,9 @@ function reachRadius(p, kind) {
 function checkContacts(state, rng, prev) {
   const b = state.ball;
   if (state.phase !== 'rally') return;
+  for (const p of state.players) {
+    if (p.dive && tryDive(state, p, prev, rng)) return;
+  }
   // spikes: any airborne player with a planned or armed hit, on the team that may touch
   for (const p of state.players) {
     if (!p.air || !p.onCourt) continue;
@@ -816,7 +888,7 @@ function checkContacts(state, rng, prev) {
   }
   if (!n || n.pid < 0) return;
   const p = state.players[n.pid];
-  if (!p || p.air) return;
+  if (!p || p.air || p.dive) return;
   if (isHuman(state, p) && n.kind !== 'attack') {
     // remember when the human's ball passed their contact height, for late presses
     if (prev.y > n.h && b.y <= n.h && b.vy < 0) p.lateFrom = state.t;
@@ -1203,7 +1275,7 @@ export function slowMoTarget(state) {
   const p = state.players[n.pid];
   if (!p || p.call || p.air) return 1;
   const tc = timeToHeightDown(state.ball, n.h);
-  if (tc === null || tc <= 0 || tc > 1.0) return 1;
+  if (tc === null || tc <= 0 || tc > 0.5) return 1;
   return SLOW_MO;
 }
 
@@ -1395,7 +1467,7 @@ function aiThink(state, rng) {
     // what the other team is about to do
     const oppSet = setInfo && setInfo.team !== team ? setInfo : null;
     for (const p of players) {
-      if (p.air) continue;
+      if (p.air || p.dive) continue;
       let tgt = null;
       const k = kindOfRole(p);
       const loc = (lx, lz) => toWorld(team, lx, lz);

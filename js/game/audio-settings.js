@@ -57,7 +57,7 @@ export function audioSettings(S, save, { row, seg, el, btn }) {
     srcRow.querySelector('.ctl').replaceChildren(srcSeg(), mineNote);
     if (i.count || S.musicSrc !== 'mine') mineNote.textContent = '';
     trackRow.style.opacity = S.musicSrc === 'mine' && i.count ? '0.5' : '';
-    now.textContent = i.playing && S.musicSrc === 'mine' && S.music ? `Now playing: ${i.playing}` : '';
+    now.textContent = i.playing && S.musicSrc === 'mine' && S.sound && S.music ? `Now playing: ${i.playing}` : '';
     const where = i.storage === 'saved' ? 'Saved on this device, so they stay after a reload.'
       : i.storage === 'session' ? 'This view can\'t save files, so your songs last until you reload or close the game.' : '';
     status.textContent = `${justAdded ? `Added ${justAdded}. ` : ''}${i.count ? `${i.count} song${i.count > 1 ? 's' : ''}, shuffled. ` : 'Pick audio files from your phone (mp3, m4a, wav). '}${where} Your songs never leave your device.`;

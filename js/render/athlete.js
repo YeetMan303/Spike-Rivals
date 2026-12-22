@@ -284,20 +284,26 @@ const POSES = {
     o.neckRX = 0.25;
   },
   dive(o, t) {
-    const k = easeOut(clamp(t / 0.25, 0, 1));
-    const flat = sstep(0.3, 0.6, t);
-    o.pelvisY = -0.5 * k - 0.22 * flat;
-    o.pelvisRX = -1.15 * k - 0.25 * flat;
-    o.hipLX = lerp(0.04, 1.9, k);
-    o.kneeL = lerp(0.08, 1.8, k);
-    o.hipRX = lerp(0.04, 0.15, k);
-    o.kneeR = lerp(0.08, 0.25, k);
-    o.spineRX = -0.15 * k;
-    o.neckRX = 0.75 * k;
-    o.shLX = o.shRX = lerp(0.6, 2.75, k);
-    o.shLZ = 0.12;
-    o.shRZ = -0.12;
-    o.elL = o.elR = 0.06;
+    const launch = sstep(0, 0.2, t);
+    const reach = sstep(0, 0.16, t) * (1 - sstep(0.4, 0.66, t));
+    const slide = launch * (1 - sstep(0.47, 0.83, t));
+    const push = sstep(0.41, 0.63, t) * (1 - sstep(0.65, 0.9, t));
+    const kick = Math.sin(Math.PI * sstep(0.1, 0.46, t));
+    // Extend both forearms, trail the legs, plant the palms and tuck one knee.
+    o.pelvisY = -0.72 * slide - 0.19 * push;
+    o.pelvisRX = -1.39 * slide;
+    o.spineRX = -0.14 * slide + 0.34 * push;
+    o.spineRZ = 0.08 * kick - 0.12 * push;
+    o.neckRX = 0.67 * slide + 0.16 * push;
+    o.hipLX = 0.54 * (1 - slide) + 0.87 * push;
+    o.hipRX = 0.54 * (1 - slide) + 0.15 * push;
+    o.kneeL = 1.03 * (1 - slide) + 0.54 * kick + 1.25 * push;
+    o.kneeR = 1.03 * (1 - slide) + 0.24 * kick + 0.6 * push;
+    o.hipLZ -= 0.14 * slide; o.hipRZ += 0.14 * slide;
+    o.shLX = o.shRX = 0.57 + 2.24 * reach + 0.29 * push;
+    o.shLZ = 0.19 * reach - 0.28 * push;
+    o.shRZ = -o.shLZ;
+    o.elL = o.elR = 0.05 + 0.45 * (1 - reach) + 0.8 * push;
   },
   celebrate(o, t, a) {
     if (a.variant % 2 === 0) {

@@ -13,10 +13,10 @@ const CSS = `
 .sl-sets{font-size:13px;font-weight:900;color:#ffe08a}
 .sl-srv{width:8px;height:8px;border-radius:50%;background:#ffe08a;box-shadow:0 0 6px #ffe08a;visibility:hidden}
 .sl-srv.on{visibility:visible}
-.sl-call{position:absolute;top:calc(max(6px,env(safe-area-inset-top)) + 48px);left:50%;transform:translateX(-50%);padding:4px 12px;border-radius:10px;
-  background:rgba(8,16,28,.7);font-weight:800;font-size:14px;white-space:nowrap;opacity:0;transition:opacity .2s}
+.sl-call{position:absolute;top:calc(max(6px,env(safe-area-inset-top)) + 46px);left:max(8px,env(safe-area-inset-left));padding:4px 7px;border-radius:7px;
+  background:rgba(8,16,28,.86);font:800 11px/14px system-ui,sans-serif;max-width:min(22vw,150px);opacity:0;transition:opacity .12s}
 .sl-call.on{opacity:1}
-.sl-call.hot{background:rgba(230,140,0,.9);color:#111}
+.sl-call.hot{color:#88f6b6}.sl-call.bad{color:#ff998d}
 .sl-banner{position:absolute;left:50%;top:34%;transform:translate(-50%,-50%) scale(.8);font-weight:900;font-size:40px;letter-spacing:1px;opacity:0;
   text-shadow:0 3px 0 rgba(0,0,0,.5),0 0 18px rgba(0,0,0,.5);white-space:nowrap;transition:opacity .15s,transform .15s}
 .sl-banner.on{opacity:1;transform:translate(-50%,-50%) scale(1)}
@@ -37,10 +37,16 @@ const CSS = `
 @media (orientation:portrait) and (max-width:520px){
   .sl-score{top:calc(max(6px,env(safe-area-inset-top)) + 48px);white-space:nowrap}
   .sl-tm{font-size:13px;padding:3px 7px}.sl-pts{font-size:19px;min-width:24px}.sl-mid{white-space:nowrap}
-  .sl-call{top:calc(max(6px,env(safe-area-inset-top)) + 92px)}
+  .sl-call{top:calc(max(6px,env(safe-area-inset-top)) + 92px);max-width:32vw}
   .sl-hint{bottom:calc(max(10px,env(safe-area-inset-bottom)) + 196px);max-width:86%}
 }
 .sl-net{position:absolute;top:calc(max(6px,env(safe-area-inset-top)) + 12px);left:calc(max(8px,env(safe-area-inset-left)) + 50px);font-size:11px;font-weight:700;color:#9fc3e8}
+@media (orientation:landscape) and (max-width:700px){
+  .sl-score{left:46%}.sl-tm{gap:3px;padding:3px 5px;font-size:12px}.sl-mid{padding:2px 5px;white-space:nowrap}
+  .sl-pts{font-size:18px;min-width:22px}.sl-chip{width:6px}
+  .sl-net{top:calc(max(6px,env(safe-area-inset-top)) + 86px);left:max(8px,env(safe-area-inset-left))}
+}
+@media (orientation:portrait) and (max-width:520px){.sl-net{top:calc(max(6px,env(safe-area-inset-top)) + 92px);left:auto;right:8px}}
 `;
 
 // True when this page can go full screen. iPhone Safari and the in-app viewers have no element
@@ -96,7 +102,11 @@ export function createHud(root, { onPause, onFullscreen } = {}) {
     if (sub) { const s = document.createElement('small'); s.textContent = sub; banner.append(s); }
     bannerT = dur;
   }
-  function callout(text, hot = false, dur = 2) { call.textContent = text; call.className = `sl-call on${hot ? ' hot' : ''}`; callT = dur; }
+  function callout(text, tone = 'info', dur = 1) {
+    call.textContent = text;
+    call.className = 'sl-call on ' + (tone === 'good' ? 'hot' : tone === 'bad' ? 'bad' : '');
+    callT = dur;
+  }
 
   function update(dt, st, info) {
     const key = `${st.score}|${st.sets}|${st.setNo}|${st.serving}`;
