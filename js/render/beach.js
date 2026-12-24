@@ -1,169 +1,211 @@
-// Spikeline Volleyball renderer: the beach venue for the 2v2 mode (sand floor, 8 m x 16 m tape
-// lines with corner anchors, beach net posts). arena.js shows it with setVenue('beach') and hides
-// the indoor court, lines, free zone, posts and benches. Everything drawn on <canvas>.
+// Spikeline Volleyball renderer: the beach venue for the 2v2 mode, "Sunset Arcade" style
+// (STYLE.md): flat warm sand with cream tape lines on an ink edge, a sunset sky dome (sun yellow at
+// the horizon, coral, night indigo overhead), a flat teal sea with cartoon wave crests and a
+// scalloped foam line, chunky toon palms and posts with ink outlines.
+// arena.js shows it with setVenue('beach') and hides the indoor court, lines, free zone, posts
+// and benches. Everything drawn on <canvas>.
 
 import * as THREE from '../../lib/three.module.min.js';
-import { mat, mergeParts, floorRects } from './geo.js';
-import { makeCanvas, toTexture, rng } from './textures.js';
+import { mat, mergeParts, floorRects, inkMaterial, addOutline } from './geo.js';
+import { makeCanvas, toTexture, rng, toonRamp, PAL, endDecalTexture } from './textures.js';
 
 export const BEACH_COURT = { halfW: 4, halfL: 8, netW: 8.5, postX: 4.75 };
 
-/** Warm sand grain, one tile = 2 m x 2 m (seamless: every mark wraps around the edges). */
+const toon = (o = {}) => new THREE.MeshToonMaterial({ gradientMap: toonRamp(), ...o });
+
+/** Flat sand with sparse cartoon ripple ticks (one tile = 4 m x 4 m, seamless). */
 function sandTexture() {
-  const S = 512;
+  const S = 256;
   const c = makeCanvas(S, S);
   const g = c.getContext('2d');
-  g.fillStyle = '#d4a873';
+  g.fillStyle = PAL.sand;
   g.fillRect(0, 0, S, S);
   const r = rng(21);
   const wrap = (fn) => { for (const ox of [-S, 0, S]) for (const oy of [-S, 0, S]) fn(ox, oy); };
-  // soft ripples and footprints
-  for (let i = 0; i < 70; i++) {
-    const x = r() * S, y = r() * S, rad = 14 + r() * 46;
-    const dark = r() < 0.6;
-    const a = 0.05 + r() * 0.06;
+  // little curved ripple strokes, lighter and darker sand
+  for (let i = 0; i < 22; i++) {
+    const x = r() * S, y = r() * S, rad = 9 + r() * 12;
+    const dark = r() < 0.55;
     wrap((ox, oy) => {
-      const gr = g.createRadialGradient(x + ox, y + oy, 0, x + ox, y + oy, rad);
-      gr.addColorStop(0, dark ? `rgba(150,112,70,${a})` : `rgba(255,240,210,${a})`);
-      gr.addColorStop(1, 'rgba(0,0,0,0)');
-      g.fillStyle = gr;
-      g.fillRect(x + ox - rad, y + oy - rad, rad * 2, rad * 2);
+      g.beginPath();
+      g.arc(x + ox, y + oy, rad, Math.PI * 1.15, Math.PI * 1.85);
+      g.lineWidth = 3;
+      g.strokeStyle = dark ? 'rgba(214,160,92,0.45)' : 'rgba(255,244,224,0.6)';
+      g.stroke();
     });
-  }
-  // grains
-  for (let i = 0; i < 26000; i++) {
-    const v = r();
-    g.fillStyle = v < 0.45 ? `rgba(120,88,52,${0.12 + r() * 0.2})` : v < 0.9 ? `rgba(255,244,222,${0.12 + r() * 0.25})` : `rgba(90,70,55,${0.2 + r() * 0.2})`;
-    const s = r() < 0.85 ? 1.5 : 2.5;
-    g.fillRect(r() * S, r() * S, s, s);
   }
   return toTexture(c, { repeat: [1, 1] });
 }
 
-/** Large-scale variation over the playing area: churned, darker sand where the players run.
- * Soft patches are drawn as solid low-alpha discs on a small canvas and scaled up (no gradients:
- * many stacked dithered gradients show a pixel grid). */
-function churnTexture() {
-  const W = 384, H = 576; // 24 m x 36 m
-  const sw = 96, sh = 144;
-  const small = makeCanvas(sw, sh);
-  const q = small.getContext('2d');
-  q.clearRect(0, 0, sw, sh);
-  const r = rng(77);
-  const disc = (g, x, y, rad, col) => { g.fillStyle = col; g.beginPath(); g.arc(x, y, rad, 0, Math.PI * 2); g.fill(); };
-  const spx = (x) => (x / 24 + 0.5) * sw, spz = (z) => (z / 36 + 0.5) * sh;
-  // the court itself is dug up more than the run-off
-  for (let i = 0; i < 520; i++) {
-    const x = (r() - 0.5) * 10, z = (r() - 0.5) * 18;
-    disc(q, spx(x), spz(z), 1.5 + r() * 5, `rgba(130,94,56,${0.025 + r() * 0.035})`);
-  }
-  // big light and dark patches across the whole area (break up the tiling)
-  for (let i = 0; i < 70; i++) {
-    disc(q, r() * sw, r() * sh, 6 + r() * 16, r() < 0.5 ? 'rgba(255,236,200,0.05)' : 'rgba(140,100,60,0.045)');
-  }
+/** The playing area: a slightly deeper, raked patch of sand with a soft scalloped edge (alpha). */
+function rakedTexture() {
+  const W = 256, H = 384; // 16 m x 24 m
   const c = makeCanvas(W, H);
   const g = c.getContext('2d');
   g.clearRect(0, 0, W, H);
-  g.imageSmoothingEnabled = true;
-  if ('imageSmoothingQuality' in g) g.imageSmoothingQuality = 'high';
-  if (g.drawImage) g.drawImage(small, 0, 0, W, H);
-  // footprints: little dark dents
-  const px = (x) => (x / 24 + 0.5) * W, pz = (z) => (z / 36 + 0.5) * H;
-  for (let i = 0; i < 700; i++) {
-    const x = (r() - 0.5) * 11, z = (r() - 0.5) * 19;
-    g.fillStyle = `rgba(110,78,45,${0.06 + r() * 0.08})`;
-    g.beginPath(); g.ellipse(px(x), pz(z), 1.6, 2.6, r() * Math.PI, 0, Math.PI * 2); g.fill();
-  }
+  const ppm = W / 16;
+  g.fillStyle = 'rgba(232,184,118,0.42)';
+  const x0 = 1.6 * ppm, x1 = W - 1.6 * ppm, y0 = 1.6 * ppm, y1 = H - 1.6 * ppm;
+  g.fillRect(x0, y0, x1 - x0, y1 - y0);
+  // scalloped edge: half discs along the outside of the body
+  const rad = 0.8 * ppm;
+  const bumps = (ax, ay, bx, by, a0) => {
+    const n = Math.round(Math.hypot(bx - ax, by - ay) / (rad * 1.6));
+    for (let i = 0; i < n; i++) {
+      const t = (i + 0.5) / n;
+      g.beginPath();
+      g.arc(ax + (bx - ax) * t, ay + (by - ay) * t, rad, a0, a0 + Math.PI);
+      g.fill();
+    }
+  };
+  bumps(x0, y0, x1, y0, Math.PI);
+  bumps(x1, y0, x1, y1, -Math.PI / 2);
+  bumps(x0, y1, x1, y1, 0);
+  bumps(x0, y0, x0, y1, Math.PI / 2);
   return toTexture(c);
 }
 
-/** Shallow water: turquoise at the shore to deep blue, with soft wave bands (v = 0 at the shore). */
+/** Flat sea in bands (shore teal, deep teal, sunset violet towards the horizon); canvas top = shore. */
 function seaTexture() {
-  const W = 64, H = 512;
+  const W = 16, H = 256;
   const c = makeCanvas(W, H);
   const g = c.getContext('2d');
-  const gr = g.createLinearGradient(0, 0, 0, H);
-  gr.addColorStop(0, '#5fc9c4');
-  gr.addColorStop(0.08, '#2fa6b4');
-  gr.addColorStop(0.3, '#1677a0');
-  gr.addColorStop(1, '#0b3f73');
-  g.fillStyle = gr;
-  g.fillRect(0, 0, W, H);
-  const r = rng(31);
-  for (let i = 0; i < 60; i++) {
-    const y = Math.pow(r(), 1.6) * H;
-    g.fillStyle = `rgba(255,255,255,${0.03 + r() * 0.05 * (1 - y / H)})`;
-    g.fillRect(0, y, W, 1 + r() * 3);
-  }
-  return toTexture(c);
+  g.fillStyle = PAL.teal; g.fillRect(0, 0, W, H * 0.06);
+  g.fillStyle = '#12A59E'; g.fillRect(0, H * 0.06, W, H * 0.16);
+  g.fillStyle = '#16807F'; g.fillRect(0, H * 0.22, W, H * 0.3);
+  g.fillStyle = PAL.indigoHi; g.fillRect(0, H * 0.52, W, H * 0.48);
+  return toTexture(c, { mipmaps: false });
 }
 
-/** Foam line + wet sand band at the water's edge (alpha). Rows: top = sea side. */
+/** Cartoon wave crests: short cream double arcs scattered on a transparent tile (scrolls). */
+function waveTexture() {
+  const S = 256;
+  const c = makeCanvas(S, S);
+  const g = c.getContext('2d');
+  g.clearRect(0, 0, S, S);
+  const r = rng(31);
+  for (let i = 0; i < 26; i++) {
+    const x = r() * S, y = r() * S, w = 10 + r() * 16;
+    for (const ox of [-S, 0, S]) {
+      for (const k of [-0.5, 0.5]) {
+        g.beginPath();
+        g.arc(x + ox + w * k, y, w * 0.5, Math.PI * 1.05, Math.PI * 1.95);
+        g.lineWidth = 3.5;
+        g.strokeStyle = 'rgba(255,244,224,0.85)';
+        g.stroke();
+      }
+    }
+  }
+  return toTexture(c, { repeat: [40, 6] });
+}
+
+/** Foam: a cream scalloped band at the water's edge over a wet-sand band (rows: top = sea side). */
 function shoreTexture() {
-  const W = 256, H = 64;
+  const W = 128, H = 64;
   const c = makeCanvas(W, H);
   const g = c.getContext('2d');
   g.clearRect(0, 0, W, H);
-  const r = rng(41);
-  // wet sand: darker, fading towards the dry beach (bottom)
-  const wet = g.createLinearGradient(0, 0, 0, H);
-  wet.addColorStop(0, 'rgba(120,92,60,0.75)');
-  wet.addColorStop(0.45, 'rgba(140,108,72,0.45)');
-  wet.addColorStop(1, 'rgba(160,125,85,0)');
-  g.fillStyle = wet;
-  g.fillRect(0, 0, W, H);
-  // foam: broken bright streaks along the top
-  for (let i = 0; i < 260; i++) {
-    const x = r() * W, y = Math.pow(r(), 2) * H * 0.35;
-    g.fillStyle = `rgba(255,255,255,${0.25 + r() * 0.5})`;
-    g.fillRect(x, y, 4 + r() * 22, 1 + r() * 2.5);
-  }
-  return toTexture(c, { repeat: [12, 1] });
+  g.fillStyle = '#E9BE7C'; // wet sand
+  g.fillRect(0, 18, W, 26);
+  g.fillStyle = PAL.cream;
+  g.fillRect(0, 0, W, 14);
+  for (let i = 0; i <= 4; i++) { g.beginPath(); g.arc(i * 32, 14, 16, 0, Math.PI); g.fill(); }
+  return toTexture(c, { repeat: [24, 1] });
 }
 
-/** Simple original palm: curved trunk of rings and a crown of drooping fronds (vertex colours). */
+/** Chunky original palm: fat trunk of alternating rings, a crown of broad drooping leaves, coconuts. */
 function palmParts(x, z, lean, yaw, h, r) {
   const parts = [];
-  const segs = 9;
+  const segs = 6;
   let px = x, py = 0, pz = z;
   const dx = Math.sin(yaw), dz = Math.cos(yaw);
   for (let i = 0; i < segs; i++) {
     const t = i / segs;
     const len = h / segs;
     const tilt = lean * (0.4 + t * 0.9);
-    const rad = 0.2 - 0.07 * t;
+    const rad = 0.34 - 0.1 * t;
     parts.push({
-      geo: new THREE.CylinderGeometry(rad * 0.9, rad, len * 1.05, 7),
+      geo: new THREE.CylinderGeometry(rad * 0.82, rad, len * 1.02, 7),
       matrix: mat([px + dx * Math.sin(tilt) * len * 0.5, py + Math.cos(tilt) * len * 0.5, pz + dz * Math.sin(tilt) * len * 0.5],
         [dz * tilt, 0, -dx * tilt]),
-      color: i % 2 ? '#8a6a48' : '#7a5c3d',
+      color: i % 2 ? '#B8693A' : '#8F4C2C',
     });
     px += dx * Math.sin(tilt) * len;
     py += Math.cos(tilt) * len;
     pz += dz * Math.sin(tilt) * len;
   }
-  const n = 8;
+  const n = 7;
   for (let k = 0; k < n; k++) {
     const a = (k / n) * Math.PI * 2 + r() * 0.4;
-    const droop = 0.5 + r() * 0.5;
-    const L = 2.2 + r() * 0.8;
-    // frond: a long flattened leaf hanging out from the crown
-    const geo = new THREE.SphereGeometry(1, 8, 3);
-    geo.scale(0.32, 0.04, L / 2);
+    const droop = 0.55 + r() * 0.45;
+    const L = 2.6 + r() * 0.7;
+    // leaf: a broad flattened blob hanging out from the crown
+    const geo = new THREE.SphereGeometry(1, 7, 3);
+    geo.scale(0.55, 0.09, L / 2);
     geo.translate(0, 0, L / 2);
     const m = mat([px, py, pz], [0, a, 0]).multiply(mat([0, 0, 0], [droop, 0, 0]));
-    parts.push({ geo, matrix: m, color: k % 2 ? '#3f7d34' : '#4f9440' });
+    parts.push({ geo, matrix: m, color: k % 2 ? '#1FA37A' : '#2CC08A' });
   }
-  parts.push({ geo: new THREE.SphereGeometry(0.28, 8, 6), matrix: mat([px, py - 0.05, pz]), color: '#6b4f2e' });
+  for (let k = 0; k < 3; k++) {
+    const a = k * 2.1;
+    parts.push({ geo: new THREE.SphereGeometry(0.2, 7, 5), matrix: mat([px + Math.cos(a) * 0.22, py - 0.22, pz + Math.sin(a) * 0.22]), color: '#6B3A22' });
+  }
   return parts;
 }
 
-export function buildBeachVenue({ anisotropy = 4, roomX = 18, roomZ = 25 } = {}) {
+/** Sunset sky dome: sun yellow at the horizon, coral, then night indigo overhead (banded vertex colours). */
+function skyDome(radius) {
+  const g = new THREE.SphereGeometry(radius, 32, 20);
+  const pa = g.attributes.position;
+  const col = new Float32Array(pa.count * 3);
+  const stops = [
+    [-1, new THREE.Color(PAL.indigo)], [-0.02, new THREE.Color('#FF8A5C')], [0.03, new THREE.Color(PAL.sun)],
+    [0.1, new THREE.Color('#FF8A5C')], [0.25, new THREE.Color(PAL.coral)], [0.5, new THREE.Color('#7A2F6B')],
+    [0.78, new THREE.Color(PAL.indigo)], [1, new THREE.Color(PAL.ink)],
+  ];
+  const c = new THREE.Color();
+  for (let i = 0; i < pa.count; i++) {
+    const y = pa.getY(i) / radius;
+    let k = 0;
+    while (k < stops.length - 2 && y > stops[k + 1][0]) k++;
+    const [y0, c0] = stops[k], [y1, c1] = stops[k + 1];
+    const t = Math.min(1, Math.max(0, (y - y0) / (y1 - y0)));
+    c.copy(c0).lerp(c1, t);
+    col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b;
+  }
+  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  return g;
+}
+
+export function buildBeachVenue({ anisotropy = 4, roomZ = 25 } = {}) {
   const group = new THREE.Group();
   group.name = 'beach';
   const disposables = [];
   const keep = (x) => { disposables.push(x); return x; };
   const shadowCasters = [];
+  const inks = [];
+  const ink = keep(inkMaterial(0.03));
+  const inkPalm = keep(inkMaterial(0.05));
+  const outline = (mesh, m = ink) => { const o = addOutline(mesh, m); keep(o.geometry); inks.push(o); return o; };
+
+  // ---------------------------------------------------------------- sky
+  const sky = new THREE.Mesh(keep(skyDome(110)), keep(new THREE.MeshBasicMaterial({
+    vertexColors: true, side: THREE.BackSide, fog: false, depthWrite: false, toneMapped: false,
+  })));
+  sky.renderOrder = 10; // drawn after the opaque world, so it only fills the pixels nothing else covers
+  sky.frustumCulled = false;
+  group.add(sky);
+  // a fat low sun over the sea: coral halo, sun-yellow disc, cream core
+  const sunGrp = new THREE.Group();
+  const sunMat = (col) => keep(new THREE.MeshBasicMaterial({ color: col, fog: false, depthWrite: false, toneMapped: false }));
+  const halo = new THREE.Mesh(keep(new THREE.CircleGeometry(13, 32)), sunMat('#FF8A5C'));
+  const disc = new THREE.Mesh(keep(new THREE.CircleGeometry(9, 32)), sunMat(PAL.sun));
+  const core = new THREE.Mesh(keep(new THREE.CircleGeometry(5.5, 24)), sunMat(PAL.cream));
+  halo.renderOrder = 11; disc.renderOrder = 12; core.renderOrder = 13;
+  sunGrp.add(halo, disc, core);
+  sunGrp.position.set(-30, 8, -100);
+  sunGrp.lookAt(0, 4, 0);
+  group.add(sunGrp);
 
   // ---------------------------------------------------------------- sand
   const sandTex = keep(sandTexture());
@@ -171,35 +213,54 @@ export function buildBeachVenue({ anisotropy = 4, roomX = 18, roomZ = 25 } = {})
   // the beach runs out to the water's edge behind the far stand (SHORE_Z) and well past the camera
   const SHORE_Z = -(roomZ + 2);
   const sandW = 140, sandL = 60 - SHORE_Z;
-  sandTex.repeat.set(sandW / 2, sandL / 2); // 2 m tiles
+  sandTex.repeat.set(sandW / 4, sandL / 4); // 4 m tiles
   const sandGeo = keep(new THREE.PlaneGeometry(sandW, sandL));
   sandGeo.rotateX(-Math.PI / 2);
-  const sand = new THREE.Mesh(sandGeo, keep(new THREE.MeshStandardMaterial({
-    map: sandTex, bumpMap: sandTex, bumpScale: 1.2, roughness: 1, metalness: 0, envMapIntensity: 0.2,
-  })));
+  const sand = new THREE.Mesh(sandGeo, keep(toon({ map: sandTex })));
   sand.position.set(0, -0.004, SHORE_Z + sandL / 2);
   sand.receiveShadow = true;
   group.add(sand);
 
-  const churnGeo = keep(new THREE.PlaneGeometry(24, 36));
-  churnGeo.rotateX(-Math.PI / 2);
-  const churn = new THREE.Mesh(churnGeo, keep(new THREE.MeshStandardMaterial({
-    map: keep(churnTexture()), transparent: true, depthWrite: false, roughness: 1, envMapIntensity: 0.1,
-  })));
-  churn.position.y = 0.001;
-  churn.receiveShadow = true;
-  churn.renderOrder = 1;
-  group.add(churn);
+  const rakedGeo = keep(new THREE.PlaneGeometry(16, 24));
+  rakedGeo.rotateX(-Math.PI / 2);
+  const raked = new THREE.Mesh(rakedGeo, keep(toon({ map: keep(rakedTexture()), transparent: true, depthWrite: false })));
+  raked.position.y = 0.001;
+  raked.receiveShadow = true;
+  raked.renderOrder = 1;
+  group.add(raked);
+
+  // the end-zone mark painted on the sand behind each end line (same as the indoor free zone)
+  const decalTex = keep(endDecalTexture());
+  decalTex.anisotropy = anisotropy;
+  const decalMat = keep(toon({ map: decalTex, transparent: true, depthWrite: false }));
+  const decalGeo = keep(new THREE.PlaneGeometry(18, 7).rotateX(-Math.PI / 2));
+  for (const ez of [-1, 1]) {
+    const d = new THREE.Mesh(decalGeo, decalMat);
+    d.position.set(0, 0.002, ez * (BEACH_COURT.halfL + 3.4));
+    if (ez > 0) d.rotation.y = Math.PI; // readable from the far end
+    d.receiveShadow = true;
+    d.renderOrder = 1;
+    group.add(d);
+  }
 
   // ---------------------------------------------------------------- sea, shoreline, palms
-  const sea = new THREE.Mesh(keep(new THREE.PlaneGeometry(sandW * 3, 300).rotateX(-Math.PI / 2)),
-    keep(new THREE.MeshStandardMaterial({ map: keep(seaTexture()), roughness: 0.12, metalness: 0, envMapIntensity: 1.0 })));
-  sea.position.set(0, -0.08, SHORE_Z - 150 + 0.5);
+  const SEA_L = 300;
+  const seaGeo = keep(new THREE.PlaneGeometry(sandW * 3, SEA_L).rotateX(-Math.PI / 2));
+  // after the rotation v = 0 is the near (shore) edge; flip it so the canvas top (shore teal) lands there
+  { const uv = seaGeo.attributes.uv; for (let i = 0; i < uv.count; i++) uv.setY(i, 1 - uv.getY(i)); }
+  const sea = new THREE.Mesh(seaGeo, keep(new THREE.MeshBasicMaterial({ map: keep(seaTexture()) })));
+  sea.position.set(0, -0.08, SHORE_Z - SEA_L / 2 + 0.5);
   group.add(sea);
+  const waveTex = keep(waveTexture());
+  const waves = new THREE.Mesh(keep(new THREE.PlaneGeometry(sandW * 3, 40).rotateX(-Math.PI / 2)),
+    keep(new THREE.MeshBasicMaterial({ map: waveTex, transparent: true, depthWrite: false })));
+  waves.position.set(0, -0.06, SHORE_Z - 20 + 0.5);
+  waves.renderOrder = 1;
+  group.add(waves);
   const shoreTex = keep(shoreTexture());
-  const shore = new THREE.Mesh(keep(new THREE.PlaneGeometry(sandW, 5).rotateX(-Math.PI / 2)),
-    keep(new THREE.MeshBasicMaterial({ map: shoreTex, transparent: true, depthWrite: false, fog: true })));
-  shore.position.set(0, 0.002, SHORE_Z + 2.0);
+  const shore = new THREE.Mesh(keep(new THREE.PlaneGeometry(sandW, 3).rotateX(-Math.PI / 2)),
+    keep(new THREE.MeshBasicMaterial({ map: shoreTex, transparent: true, depthWrite: false })));
+  shore.position.set(0, 0.002, SHORE_Z + 1.2);
   shore.renderOrder = 1;
   group.add(shore);
   const pr = rng(53);
@@ -209,57 +270,67 @@ export function buildBeachVenue({ anisotropy = 4, roomX = 18, roomZ = 25 } = {})
     [-27, 0, 0.25, 1.4, 7], [27, -4, 0.3, -1.3, 7.4], [-26, 12, 0.2, 1.7, 6.5], [26, 10, 0.25, -1.6, 6.9]]) {
     palmList.push(...palmParts(x, z, lean, yaw, h, pr));
   }
-  const palms = new THREE.Mesh(keep(mergeParts(palmList)), keep(new THREE.MeshLambertMaterial({ vertexColors: true })));
+  const palms = new THREE.Mesh(keep(mergeParts(palmList)), keep(toon({ vertexColors: true })));
   for (const pp of palmList) pp.geo.dispose();
   shadowCasters.push(palms);
   group.add(palms);
+  outline(palms, inkPalm);
 
-  // ---------------------------------------------------------------- tape lines (6 cm, inside the 8 x 16 m court)
+  // ---------------------------------------------------------------- tape lines (8 cm cream on a thin ink edge)
   const C = BEACH_COURT;
   const L = 0.08;
-  const lines = new THREE.Mesh(
-    keep(floorRects([
-      [-C.halfW, -C.halfL, -C.halfW + L, C.halfL], [C.halfW - L, -C.halfL, C.halfW, C.halfL],
-      [-C.halfW, -C.halfL, C.halfW, -C.halfL + L], [-C.halfW, C.halfL - L, C.halfW, C.halfL],
-    ], 0.006)),
-    keep(new THREE.MeshStandardMaterial({ color: '#2459d6', roughness: 0.55, envMapIntensity: 0.4 })),
-  );
+  const E = 0.025;
+  const tape = [
+    [-C.halfW, -C.halfL, -C.halfW + L, C.halfL], [C.halfW - L, -C.halfL, C.halfW, C.halfL],
+    [-C.halfW, -C.halfL, C.halfW, -C.halfL + L], [-C.halfW, C.halfL - L, C.halfW, C.halfL],
+  ];
+  const grow = (rc) => [rc[0] - E, rc[1] - E, rc[2] + E, rc[3] + E];
+  const tapeInk = new THREE.Mesh(keep(floorRects(tape.map(grow), 0.005)), keep(toon({ color: PAL.ink })));
+  tapeInk.receiveShadow = true;
+  tapeInk.renderOrder = 2;
+  group.add(tapeInk);
+  const lines = new THREE.Mesh(keep(floorRects(tape, 0.007)), keep(toon({ color: PAL.cream })));
   lines.receiveShadow = true;
   lines.renderOrder = 2;
   group.add(lines);
 
   // ---------------------------------------------------------------- corner anchors, posts
-  const vcMat = keep(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6 }));
+  const vcMat = keep(toon({ vertexColors: true }));
+  const anchors = [];
   const parts = [];
   for (const sx of [-1, 1]) {
     for (const sz of [-1, 1]) {
-      parts.push({ geo: new THREE.CylinderGeometry(0.06, 0.07, 0.04, 10), matrix: mat([sx * (C.halfW - L / 2), 0.015, sz * (C.halfL - L / 2)]), color: '#2a2f38' });
+      anchors.push({ geo: new THREE.CylinderGeometry(0.07, 0.08, 0.04, 10), matrix: mat([sx * (C.halfW - L / 2), 0.015, sz * (C.halfL - L / 2)]), color: PAL.ink });
     }
     // centre anchors under the net
-    parts.push({ geo: new THREE.CylinderGeometry(0.05, 0.06, 0.03, 10), matrix: mat([sx * (C.halfW - L / 2), 0.012, 0]), color: '#2a2f38' });
+    anchors.push({ geo: new THREE.CylinderGeometry(0.06, 0.07, 0.03, 10), matrix: mat([sx * (C.halfW - L / 2), 0.012, 0]), color: PAL.ink });
     const x = sx * C.postX;
     parts.push(
-      { geo: new THREE.CylinderGeometry(0.05, 0.05, 2.62, 10), matrix: mat([x, 1.31, 0]), color: '#c3c9d1' },
-      { geo: new THREE.CylinderGeometry(0.14, 0.14, 1.9, 14), matrix: mat([x, 0.95, 0]), color: '#0f9fb0' },
-      { geo: new THREE.CylinderGeometry(0.142, 0.142, 0.1, 14), matrix: mat([x, 1.75, 0]), color: '#fff6e8' },
-      { geo: new THREE.CylinderGeometry(0.142, 0.142, 0.1, 14), matrix: mat([x, 0.25, 0]), color: '#fff6e8' },
-      { geo: new THREE.SphereGeometry(0.34, 14, 6, 0, Math.PI * 2, 0, Math.PI / 2), matrix: mat([x, -0.02, 0], [0, 0, 0], [1, 0.22, 1]), color: '#cfa978' },
+      { geo: new THREE.CylinderGeometry(0.055, 0.055, 2.62, 8), matrix: mat([x, 1.31, 0]), color: PAL.cream },
+      { geo: new THREE.CylinderGeometry(0.16, 0.16, 1.9, 12), matrix: mat([x, 0.95, 0]), color: PAL.teal },
+      { geo: new THREE.CylinderGeometry(0.165, 0.165, 0.12, 12), matrix: mat([x, 1.72, 0]), color: PAL.coral },
+      { geo: new THREE.CylinderGeometry(0.165, 0.165, 0.12, 12), matrix: mat([x, 0.26, 0]), color: PAL.coral },
     );
+    anchors.push({ geo: new THREE.SphereGeometry(0.36, 12, 5, 0, Math.PI * 2, 0, Math.PI / 2), matrix: mat([x, -0.02, 0], [0, 0, 0], [1, 0.22, 1]), color: '#E9BE7C' });
   }
-  const geo = keep(mergeParts(parts));
-  const posts = new THREE.Mesh(geo, vcMat);
+  const posts = new THREE.Mesh(keep(mergeParts(parts)), vcMat);
   shadowCasters.push(posts);
   group.add(posts);
+  outline(posts);
+  const anchorMesh = new THREE.Mesh(keep(mergeParts(anchors)), vcMat);
+  group.add(anchorMesh);
 
   function setShadows(on) { for (const m of shadowCasters) m.castShadow = on; }
+  function setInks(on) { for (const o of inks) o.visible = on; }
 
   function dispose() { for (const d of disposables) if (d && d.dispose) d.dispose(); }
 
-  // waves wash up and back a little
+  // waves roll along and the foam washes up and back a little
   function update(t) {
-    shore.position.z = SHORE_Z + 2.0 + 0.35 * Math.sin(t * 0.55);
-    shoreTex.offset.x = (t * 0.004) % 1;
+    shore.position.z = SHORE_Z + 1.2 + 0.3 * Math.sin(t * 0.55);
+    waveTex.offset.x = (t * 0.003) % 1;
+    waveTex.offset.y = (t * 0.01) % 1;
   }
 
-  return { group, setShadows, update, dispose };
+  return { group, setShadows, setInks, update, dispose };
 }

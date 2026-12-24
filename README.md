@@ -15,3 +15,5 @@ Inside claude.ai it uses the page's room instead.
 Tests (Node 20+): `node tests/teams.test.mjs`, `node tests/netsync.test.mjs 0.1 S`, `node tools/botmatch.mjs 2 1`.
 
 Play it: https://yeetman303.github.io/Spike-Rivals/
+
+Font: Baloo 2 (SIL Open Font License, `fonts/OFL-Baloo2.txt`). Art direction: see the "Sunset Arcade" notes in the game code.

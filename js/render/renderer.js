@@ -29,6 +29,7 @@ import * as THREE from '../../lib/three.module.min.js';
 import { buildArena, REF_STAND } from './arena.js';
 import { Athlete, ANIMS, SKIN_TONES } from './athlete.js';
 import { createBall, createHelpers, createFx, createPlayerBlobs } from './effects.js';
+import { createMarkers } from './markers.js'; // [chars]
 import { netHeight } from '../sim/core.js';
 
 export { ANIMS };
@@ -62,201 +63,29 @@ const sstep = (a, b, x) => {
 };
 
 // Quality tiers. 'auto' starts at high (medium when opts.lowEnd) and steps down if frames run slow.
+// [env] Toon look: no reflections or environment maps on any tier. Shadow maps only on high (crisp
+// PCF, they read as cel shadows); medium and low rely on the contact blobs. Low also drops the
+// props' ink outlines (arena.setQuality).
 const TIERS = {
   low: { pixelCap: 1.5, shadows: false, shadowSize: 1024, soft: false },
-  medium: { pixelCap: 1.75, shadows: true, shadowSize: 1024, soft: false },
-  high: { pixelCap: 2, shadows: true, shadowSize: 2048, soft: true },
+  medium: { pixelCap: 1.75, shadows: false, shadowSize: 1024, soft: false }, // [env]
+  high: { pixelCap: 2, shadows: true, shadowSize: 2048, soft: false }, // [env]
 };
 const TIER_ORDER = ['high', 'medium', 'low'];
 const tierOf = (q) => (q === 'low' || q === 'medium' ? q : 'high');
 
-function bakeEnv(renderer, env, disposables, blur) {
-  const pmrem = new THREE.PMREMGenerator(renderer);
-  const rt = pmrem.fromScene(env, blur);
-  pmrem.dispose();
-  for (const d of disposables) d.dispose();
-  return rt;
-}
+// [env] The realistic environment maps (bakeEnv / buildEnvironment / buildBeachEnvironment) and the
+// mirrored floor reflections (createReflections) are gone: the "Sunset Arcade" world is cel shaded
+// (STYLE.md: no PBR gloss, no reflections). Lighting is a fixed toon rig, see LIGHT below.
 
-function buildEnvironment(renderer) {
-  // A tiny "arena" for reflections: dark bowl, a ring of bright light banks above the court,
-  // dim stands and a few coloured boards. The glossy court picks the light banks up as soft streaks.
-  const env = new THREE.Scene();
-  const disposables = [];
-  const keep = (x) => { disposables.push(x); return x; };
-  const room = new THREE.Mesh(keep(new THREE.BoxGeometry(44, 18, 54)),
-    keep(new THREE.MeshBasicMaterial({ color: new THREE.Color(0.035, 0.05, 0.08), side: THREE.BackSide })));
-  room.position.y = 8;
-  env.add(room);
-  // stands: a warm-grey band all around at crowd height
-  const standMat = keep(new THREE.MeshBasicMaterial({ color: new THREE.Color(0.16, 0.15, 0.16), side: THREE.DoubleSide }));
-  for (const [w, x, z, ry] of [[40, 0, -24, 0], [40, 0, 24, Math.PI], [50, -20, 0, Math.PI / 2], [50, 20, 0, -Math.PI / 2]]) {
-    const m = new THREE.Mesh(keep(new THREE.PlaneGeometry(w, 5)), standMat);
-    m.position.set(x, 2.5, z);
-    m.rotation.y = ry;
-    env.add(m);
-  }
-  // LED board strip
-  const boardMat = keep(new THREE.MeshBasicMaterial({ color: new THREE.Color(0.5, 0.35, 0.15) }));
-  for (const [w, x, z, ry] of [[19, 0, -14.6, 0], [19, 0, 14.6, Math.PI], [26, -9.6, 0, Math.PI / 2], [26, 9.6, 0, -Math.PI / 2]]) {
-    const m = new THREE.Mesh(keep(new THREE.PlaneGeometry(w, 0.9)), boardMat);
-    m.position.set(x, 0.5, z);
-    m.rotation.y = ry;
-    env.add(m);
-  }
-  // light banks: rows of bright panels on two trusses along the court and over both ends
-  const panelGeo = keep(new THREE.PlaneGeometry(3.2, 1.4));
-  const panelMat = keep(new THREE.MeshBasicMaterial({ color: new THREE.Color(16, 15, 13.5), side: THREE.DoubleSide }));
-  const addPanel = (x, y, z, rx, ry) => {
-    const p = new THREE.Mesh(panelGeo, panelMat);
-    p.position.set(x, y, z);
-    p.rotation.set(rx, ry, 0, 'YXZ');
-    env.add(p);
-  };
-  for (const sx of [-1, 1]) for (let j = -2; j <= 2; j++) addPanel(sx * 11, 13, j * 5.5, Math.PI / 2 - 0.5, 0);
-  for (const sz of [-1, 1]) for (let i = -2; i <= 2; i++) addPanel(i * 4.5, 12.5, sz * 17, Math.PI / 2 - 0.6, sz > 0 ? 0 : Math.PI);
-  // soft overhead glow
-  const glow = new THREE.Mesh(keep(new THREE.PlaneGeometry(30, 34)),
-    keep(new THREE.MeshBasicMaterial({ color: new THREE.Color(0.5, 0.48, 0.45), side: THREE.DoubleSide })));
-  glow.rotation.x = Math.PI / 2;
-  glow.position.y = 16.8;
-  env.add(glow);
-  return bakeEnv(renderer, env, disposables, 0.035);
-}
-
-function buildBeachEnvironment(renderer) {
-  // open sky: bright blue dome, hazy horizon, sea below, a hot sun
-  const env = new THREE.Scene();
-  const disposables = [];
-  const keep = (x) => { disposables.push(x); return x; };
-  const sky = new THREE.SphereGeometry(60, 24, 12);
-  const pa = sky.attributes.position;
-  const col = new Float32Array(pa.count * 3);
-  const top = new THREE.Color(0.18, 0.42, 0.95), hor = new THREE.Color(0.85, 0.92, 1.0), sea = new THREE.Color(0.05, 0.22, 0.3);
-  const c = new THREE.Color();
-  for (let i = 0; i < pa.count; i++) {
-    const y = pa.getY(i) / 60;
-    if (y >= 0) c.copy(hor).lerp(top, Math.pow(y, 0.6));
-    else c.copy(hor).lerp(sea, Math.min(1, -y * 6));
-    col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b;
-  }
-  sky.setAttribute('color', new THREE.BufferAttribute(col, 3));
-  env.add(new THREE.Mesh(keep(sky), keep(new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide }))));
-  const sun = new THREE.Mesh(keep(new THREE.SphereGeometry(3, 12, 8)), keep(new THREE.MeshBasicMaterial({ color: new THREE.Color(60, 55, 45) })));
-  sun.position.set(14, 48, 26);
-  env.add(sun);
-  const sand = new THREE.Mesh(keep(new THREE.CircleGeometry(30, 24)), keep(new THREE.MeshBasicMaterial({ color: new THREE.Color(0.55, 0.42, 0.28) })));
-  sand.rotation.x = -Math.PI / 2;
-  sand.position.y = -0.5;
-  env.add(sand);
-  return bakeEnv(renderer, env, disposables, 0.04);
-}
-
-// ---------------------------------------------------------------------------
-// Floor reflections (high quality, indoor only). Every athlete (and the ball) is drawn a second
-// time mirrored under the lacquered floor, added on top of it with a low opacity that fades with
-// depth. The copies share the athletes' geometry and skeletons, only test against the floor
-// (depthFunc Greater, drawn right after the floors and before everything else) and cast no shadows.
-// ---------------------------------------------------------------------------
-const MIRROR = new THREE.Matrix4().makeScale(1, -1, 1);
-const REFL_OPACITY = 0.16;
-
-function reflectionMaterial(src) {
-  const m = src.clone();
-  m.blending = THREE.AdditiveBlending;
-  m.transparent = false;     // stays in the opaque list, so renderOrder puts it right after the floors
-  m.depthWrite = false;
-  m.depthFunc = THREE.GreaterDepth;
-  m.opacity = REFL_OPACITY;
-  m.fog = false;
-  m.onBeforeCompile = (sh) => {
-    sh.vertexShader = sh.vertexShader
-      .replace('void main() {', 'varying float vReflY;\nvoid main() {')
-      .replace('#include <project_vertex>', '#include <project_vertex>\n  vReflY = (modelMatrix * vec4(transformed, 1.0)).y;');
-    sh.fragmentShader = sh.fragmentShader
-      .replace('void main() {', 'varying float vReflY;\nvoid main() {')
-      .replace('#include <dithering_fragment>', '#include <dithering_fragment>\n  gl_FragColor.a *= clamp(1.0 + vReflY * 0.6, 0.0, 1.0);');
-  };
-  m.customProgramCacheKey = () => 'floor-reflection';
-  return m;
-}
-
-function createReflections(scene) {
-  const group = new THREE.Group();
-  group.name = 'floor-reflections';
-  scene.add(group);
-  let items = [];
-  const mats = new Map(); // source material -> reflection material
-  const matFor = (src) => {
-    let m = mats.get(src);
-    if (!m) { m = reflectionMaterial(src); mats.set(src, m); }
-    return m;
-  };
-  let ballItem = null;
-
-  function clear() {
-    for (const it of items) { group.remove(it.m1, it.m2); }
-    items = [];
-    for (const [src, m] of mats) if (!ballItem || src !== ballItem.src) { m.dispose(); mats.delete(src); }
-  }
-  function setAthletes(list) {
-    clear();
-    for (const a of list) {
-      if (!a) continue;
-      const [sk, torso] = a.meshes;
-      const m1 = new THREE.SkinnedMesh(sk.geometry, matFor(sk.material));
-      // Detached bind with the original bind matrix B: world = matrixWorld * B^-1 * bones * B * v, so a
-      // fixed matrix of MIRROR * B gives exactly the mirrored pose, whatever the bones do. (Passing B
-      // explicitly also keeps bind() from recomputing the shared skeleton's bone inverses.)
-      m1.bindMode = 'detached';
-      m1.bind(sk.skeleton, sk.bindMatrix);
-      const m2 = new THREE.Mesh(torso.geometry, matFor(torso.material));
-      for (const m of [m1, m2]) {
-        m.matrixAutoUpdate = false;
-        m.frustumCulled = false;
-        m.renderOrder = -1;
-        m.visible = false;
-        group.add(m);
-      }
-      m1.matrix.multiplyMatrices(MIRROR, sk.bindMatrix);
-      m1.matrixWorldNeedsUpdate = true;
-      items.push({ a, sk, torso, m1, m2 });
-    }
-  }
-  function setBall(mesh) {
-    const m = new THREE.Mesh(mesh.geometry, matFor(mesh.material));
-    m.matrixAutoUpdate = false;
-    m.frustumCulled = false;
-    m.renderOrder = -1;
-    group.add(m);
-    ballItem = { src: mesh.material, mesh, m };
-  }
-  function sync(ballVisible) {
-    for (const it of items) {
-      const vis = it.a.root.visible && it.a.anim !== 'bench'; // bench players stand off the court
-      it.m1.visible = it.m2.visible = vis;
-      if (!vis) continue;
-      it.a.root.updateMatrixWorld(true); // the athlete sets its final height after its own update
-      it.m2.matrix.multiplyMatrices(MIRROR, it.torso.matrixWorld);
-      it.m2.matrixWorldNeedsUpdate = true;
-    }
-    if (ballItem) {
-      ballItem.m.visible = !!ballVisible;
-      if (ballVisible) {
-        ballItem.mesh.updateWorldMatrix(true, false);
-        ballItem.m.matrix.multiplyMatrices(MIRROR, ballItem.mesh.matrixWorld);
-        ballItem.m.matrixWorldNeedsUpdate = true;
-      }
-    }
-  }
-  function dispose() {
-    clear();
-    for (const m of mats.values()) m.dispose();
-    mats.clear();
-    scene.remove(group);
-  }
-  return { group, setAthletes, setBall, sync, dispose };
-}
+// [env] Toon light rig. The key comes from the same direction as the characters' fixed cel key
+// (toon.js KEY), so prop shadows and character shading agree. MeshToonMaterial lit floor colour =
+// albedo * (key + ambient) / PI with the shared 3-step ramp (textures.js toonRamp), so:
+//   ambient = PI * SHADE  -> a surface in shadow shows albedo * SHADE (cool indigo shade)
+//   key     = PI * (LIT - SHADE) -> a lit surface shows albedo * LIT (the exact palette colour)
+const KEY_DIR = new THREE.Vector3(-0.62, 0.74, 0.26).normalize(); // [env]
+const TOON_SHADE = [0.56, 0.52, 0.76]; // [env] same shade tone as the characters
+const TOON_LIT = [1.0, 0.98, 0.95];    // [env]
 
 /**
  * @param {HTMLCanvasElement} canvas
@@ -277,25 +106,15 @@ export function createRenderer(canvas, opts = {}) {
     stencil: false,
   });
   renderer.outputColorSpace = THREE.SRGBColorSpace;
-  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMapping = THREE.NoToneMapping; // [env] flat palette colours come out exactly (was ACES)
   renderer.toneMappingExposure = 1.0;
   renderer.shadowMap.enabled = TIERS[quality].shadows;
   renderer.shadowMap.type = TIERS[quality].soft ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
   const anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy ? renderer.capabilities.getMaxAnisotropy() : 4);
 
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color('#0b1626');
-  scene.fog = new THREE.Fog('#0b1626', 40, 80);
-
-  let envRT = null;
-  let beachEnvRT = null;
-  try {
-    envRT = buildEnvironment(renderer);
-    scene.environment = envRT.texture;
-    scene.environmentIntensity = 0.6;
-  } catch (e) {
-    envRT = null; // reflections are optional
-  }
+  scene.background = new THREE.Color('#1B1033'); // [env] ink night (indoor); the beach draws a sky dome
+  scene.fog = new THREE.Fog('#1B1033', 34, 82);  // [env]
 
   const camera = new THREE.PerspectiveCamera(CAM.baseFov, 16 / 9, 0.5, 140);
   camera.position.set(0, CAM.pos.y, CAM.pos.z);
@@ -303,42 +122,33 @@ export function createRenderer(canvas, opts = {}) {
   camera.updateMatrixWorld();
 
   // ---------------------------------------------------------------- lights
-  const hemi = new THREE.HemisphereLight('#e4ecff', '#3a2a1e', 1.3);
+  // [env] toon rig: warm "sunset" key (the only shadow caster) + cool ambient fill; see KEY_DIR.
+  const keyCol = new THREE.Color().setRGB(TOON_LIT[0] - TOON_SHADE[0], TOON_LIT[1] - TOON_SHADE[1], TOON_LIT[2] - TOON_SHADE[2], THREE.LinearSRGBColorSpace); // [env]
+  const fillCol = new THREE.Color().setRGB(TOON_SHADE[0], TOON_SHADE[1], TOON_SHADE[2], THREE.LinearSRGBColorSpace); // [env]
+  const hemi = new THREE.AmbientLight(fillCol, Math.PI); // [env] cool fill (name kept from the old hemisphere light)
   scene.add(hemi);
-  const sun = new THREE.DirectionalLight('#fff3df', 2.7);
-  sun.position.set(4, 22, 7);
+  const sun = new THREE.DirectionalLight(keyCol, Math.PI); // [env] warm key
+  sun.position.copy(KEY_DIR).multiplyScalar(30); // [env]
   sun.target.position.set(0, 0, 0);
   sun.shadow.mapSize.set(TIERS[quality].shadowSize, TIERS[quality].shadowSize);
   const sc = sun.shadow.camera;
-  sc.left = -12; sc.right = 12; sc.top = 14; sc.bottom = -14; sc.near = 2; sc.far = 50;
-  sun.shadow.bias = -0.0004;
+  sc.left = -14; sc.right = 14; sc.top = 15; sc.bottom = -15; sc.near = 5; sc.far = 60; // [env]
+  sun.shadow.bias = -0.0005; // [env]
   sun.shadow.normalBias = 0.03;
-  sun.shadow.radius = 2.5;
+  sun.shadow.radius = 1; // [env]
   sun.castShadow = TIERS[quality].shadows;
   scene.add(sun, sun.target);
-  const fill = new THREE.DirectionalLight('#bcd4ff', 0.8);
-  fill.position.set(-6, 12, -10);
-  scene.add(fill);
-  // Indoor: bright, slightly cool overhead banks, short soft shadows. Beach: hot low-ish sun from one
-  // side, blue sky fill, warm bounce from the sand, longer crisper shadows.
+  // [env] Both venues share the rig (characters use a fixed key too); only sky, fog and background differ.
   const LIGHT = {
     indoor() {
-      scene.background.set('#0a121e');
-      scene.fog.color.set('#0a121e');
-      scene.fog.near = 40; scene.fog.far = 80;
-      hemi.color.set('#e6edff'); hemi.groundColor.set('#4a3524'); hemi.intensity = 1.15;
-      sun.color.set('#fff4e2'); sun.intensity = 2.9; sun.position.set(4, 22, 7);
-      fill.color.set('#c4d6ff'); fill.intensity = 0.75; fill.position.set(-6, 12, -10);
-      sun.shadow.radius = 2.5;
+      scene.background.set('#1B1033'); // [env]
+      scene.fog.color.set('#1B1033'); // [env]
+      scene.fog.near = 34; scene.fog.far = 82; // [env]
     },
     beach() {
-      scene.background.set('#9cc6e8');
-      scene.fog.color.set('#bcd8ec');
-      scene.fog.near = 45; scene.fog.far = 120;
-      hemi.color.set('#9cc8ff'); hemi.groundColor.set('#b88f5c'); hemi.intensity = 1.05;
-      sun.color.set('#ffecd0'); sun.intensity = 2.75; sun.position.set(9, 20, 9);
-      fill.color.set('#ffe2b8'); fill.intensity = 0.45; fill.position.set(-5, 6, -8);
-      sun.shadow.radius = 1.5;
+      scene.background.set('#FF8A5C'); // [env]
+      scene.fog.color.set('#F59A78'); // [env] sunset haze over the far sand and sea
+      scene.fog.near = 48; scene.fog.far = 150; // [env]
     },
   };
   LIGHT.indoor();
@@ -361,12 +171,11 @@ export function createRenderer(canvas, opts = {}) {
 
   const ball = createBall();
   scene.add(ball.group);
-  const refl = createReflections(scene);
-  refl.setBall(ball.mesh);
-  const reflOn = () => quality === 'high' && venue !== 'beach';
-  refl.group.visible = reflOn();
+  // [env] floor reflections removed (toon look)
   const helpers = createHelpers();
   scene.add(helpers.group);
+  const markers = createMarkers(); markers.setQuality(quality); ball.setQuality(quality); scene.add(markers.group); // [chars]
+  referee.setOutlines(quality !== 'low'); // [chars]
   const fx = createFx();
   scene.add(fx.group);
   const blobs = createPlayerBlobs(16);
@@ -466,7 +275,6 @@ export function createRenderer(canvas, opts = {}) {
       }
     }
     arena.setTeams(teams);
-    refl.setAthletes(athletes);
     teamsKey = keyOf(teams);
   }
 
@@ -482,11 +290,7 @@ export function createRenderer(canvas, opts = {}) {
     if ((venue === 'beach') === b) return;
     venue = b ? 'beach' : 'indoor';
     arena.setVenue(venue);
-    if (b && !beachEnvRT) { try { beachEnvRT = buildBeachEnvironment(renderer); } catch (e) { beachEnvRT = null; } }
-    const env = b ? beachEnvRT : envRT;
-    if (env) scene.environment = env.texture;
-    scene.environmentIntensity = b ? 0.75 : 0.6;
-    LIGHT[venue]();
+    LIGHT[venue](); // [env] no environment maps to swap
     teamsKey = null; // rebuild the athletes in the right kit
   }
 
@@ -620,9 +424,8 @@ export function createRenderer(canvas, opts = {}) {
 
     updateCamera(state, view, dt);
     ball.update(b, dt, camera);
-    refl.group.visible = reflOn();
-    if (refl.group.visible) refl.sync(b && b.visible !== false);
     helpers.update(view, playersById, time);
+    markers.update(view, playersById, athletes, state, camera, time); // [chars]
     fx.update(dt, camera);
     arena.update(time, { excite, camZ: camera.position.z, benchSpots });
 
@@ -651,6 +454,7 @@ export function createRenderer(canvas, opts = {}) {
     referee.setShadows(T.shadows);
     arena.setQuality(quality);
     blobs.setQuality(quality);
+    markers.setQuality(quality); ball.setQuality(quality); referee.setOutlines(quality !== 'low'); // [chars]
     // materials must recompile when shadows are switched
     scene.traverse((o) => {
       const m = o.material;
@@ -688,15 +492,13 @@ export function createRenderer(canvas, opts = {}) {
   function dispose() {
     disposeAthletes();
     referee.dispose();
-    refl.dispose();
     arena.dispose();
     ball.dispose();
     helpers.dispose();
+    markers.dispose(); // [chars]
     fx.dispose();
     blobs.dispose();
     bodyMaterial.dispose();
-    if (envRT) envRT.dispose();
-    if (beachEnvRT) beachEnvRT.dispose();
     renderer.dispose();
   }
 

@@ -5,32 +5,40 @@
 // the button fields are edges (true once per press).
 
 const CSS = `
-.sl-ctl{position:absolute;inset:0;pointer-events:none;z-index:20;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+.sl-ctl{position:absolute;inset:0;pointer-events:none;z-index:20;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;
+  --ink:var(--sl-ink,#1B1033);--night2:var(--sl-night2,#3B2A7A);--coral:var(--sl-coral,#FF5A4E);--sun:var(--sl-sun,#FFD23F);
+  --teal:var(--sl-teal,#19C3B1);--cream:var(--sl-cream,#FFF4E0);--disp:var(--sl-disp,'Baloo 2',ui-rounded,system-ui,sans-serif)}
 .sl-ctl *{box-sizing:border-box}
 .sl-stickzone{position:absolute;left:0;top:18%;bottom:0;width:46%;pointer-events:auto;touch-action:none}
 .sl-stick{position:absolute;width:132px;height:132px;margin:-66px 0 0 -66px;border-radius:50%;
-  background:radial-gradient(circle,rgba(255,255,255,.10),rgba(255,255,255,.04));border:2px solid rgba(255,255,255,.28);opacity:.55;transition:opacity .15s}
+  background:radial-gradient(circle,rgba(27,16,51,.30) 0 55%,rgba(27,16,51,.45) 56%);border:4px solid rgba(255,244,224,.7);
+  box-shadow:0 0 0 3px rgba(27,16,51,.55),inset 0 0 0 3px rgba(27,16,51,.4);opacity:.6;transition:opacity .15s}
 .sl-stick.on{opacity:1}
-.sl-knob{position:absolute;left:50%;top:50%;width:58px;height:58px;margin:-29px 0 0 -29px;border-radius:50%;
-  background:rgba(255,255,255,.85);box-shadow:0 2px 10px rgba(0,0,0,.4)}
-.sl-dirs{position:absolute;inset:-26px;pointer-events:none;font:800 11px system-ui,sans-serif;color:#ffe08a;text-shadow:0 1px 3px #000;display:none}
+.sl-knob{position:absolute;left:50%;top:50%;width:60px;height:60px;margin:-30px 0 0 -30px;border-radius:50%;
+  background:radial-gradient(circle at 50% 50%,var(--cream) 0 38%,var(--sun) 39% 58%,var(--cream) 59%);border:4px solid var(--ink);box-shadow:0 5px 0 var(--ink)}
+.sl-dirs{position:absolute;inset:-28px;pointer-events:none;font:800 12px/1 var(--disp);letter-spacing:.3px;color:var(--sun);display:none}
 .sl-dirs.show{display:block}
-.sl-dirs span{position:absolute;white-space:nowrap}
+.sl-dirs span{position:absolute;white-space:nowrap;background:var(--ink);padding:4px 6px 2px;border-radius:7px}
+.sl-dirs span:empty{display:none}
 .sl-dirs .u{left:50%;top:0;transform:translate(-50%,-60%)}.sl-dirs .d{left:50%;bottom:0;transform:translate(-50%,60%)}
 .sl-dirs .l{left:0;top:50%;transform:translate(-75%,-50%)}.sl-dirs .r{right:0;top:50%;transform:translate(75%,-50%)}
-.sl-btns{position:absolute;right:max(14px,env(safe-area-inset-right));bottom:max(14px,env(safe-area-inset-bottom));width:230px;height:220px;pointer-events:none}
+.sl-btns{position:absolute;right:max(14px,env(safe-area-inset-right));bottom:max(18px,env(safe-area-inset-bottom));width:230px;height:220px;pointer-events:none}
+/* sticker buttons: ink rim, solid ink drop below, the press sinks onto it */
 .sl-btn{position:absolute;border-radius:50%;pointer-events:auto;touch-action:none;display:flex;align-items:center;justify-content:center;
-  font:900 15px system-ui,sans-serif;letter-spacing:.5px;color:#fff;text-shadow:0 1px 2px rgba(0,0,0,.6);border:3px solid rgba(255,255,255,.55);
-  box-shadow:0 4px 14px rgba(0,0,0,.45);transition:transform .06s}
-.sl-btn.down{transform:scale(.9);filter:brightness(1.3)}
+  font:800 16px/1 var(--disp);letter-spacing:.4px;color:var(--cream);padding-top:3px;
+  text-shadow:2px 0 0 var(--ink),-2px 0 0 var(--ink),0 2px 0 var(--ink),0 -2px 0 var(--ink),1.5px 1.5px 0 var(--ink),-1.5px 1.5px 0 var(--ink),1.5px -1.5px 0 var(--ink),-1.5px -1.5px 0 var(--ink),0 3px 0 var(--ink);
+  border:4px solid var(--ink);box-shadow:inset 0 5px 0 rgba(255,244,224,.3),inset 0 -5px 0 rgba(27,16,51,.22),0 6px 0 var(--ink);transition:transform .05s,box-shadow .05s}
+.sl-btn.down{transform:translateY(6px);box-shadow:inset 0 5px 0 rgba(255,244,224,.3),inset 0 -3px 0 rgba(27,16,51,.22),0 0 0 var(--ink);filter:brightness(1.12)}
 .sl-btn.hot{animation:slhot .5s ease-in-out infinite alternate}
-@keyframes slhot{from{box-shadow:0 0 0 0 rgba(255,220,80,.9)}to{box-shadow:0 0 0 12px rgba(255,220,80,0)}}
-.sl-act{right:0;bottom:0;width:112px;height:112px;background:radial-gradient(circle at 35% 30%,#ffcf4d,#e08a00)}
-.sl-jump{right:122px;bottom:6px;width:86px;height:86px;background:radial-gradient(circle at 35% 30%,#58b6ff,#1c5fd1)}
-.sl-dive{right:146px;bottom:103px;width:68px;height:68px;background:radial-gradient(circle at 35% 30%,#27c7cc,#006675);font-size:14px}
-.sl-sw{right:4px;bottom:126px;width:62px;height:62px;font-size:11px;background:radial-gradient(circle at 35% 30%,#6ee3a5,#13855a)}
-.sl-lock{right:76px;bottom:112px;width:58px;height:58px;font-size:11px;background:radial-gradient(circle at 35% 30%,#b9a7ff,#5b3fd1)}
-.sl-lock.on{border-color:#ffe08a;box-shadow:0 0 0 3px rgba(255,224,138,.7)}
+@keyframes slhot{from{box-shadow:inset 0 5px 0 rgba(255,244,224,.3),inset 0 -5px 0 rgba(27,16,51,.22),0 6px 0 var(--ink),0 0 0 0 rgba(255,210,63,.95)}
+  to{box-shadow:inset 0 5px 0 rgba(255,244,224,.3),inset 0 -5px 0 rgba(27,16,51,.22),0 6px 0 var(--ink),0 0 0 11px rgba(255,210,63,0)}}
+.sl-btn.hot.down{animation:none}
+.sl-act{right:0;bottom:0;width:112px;height:112px;background:var(--coral);font-size:19px}
+.sl-jump{right:122px;bottom:6px;width:86px;height:86px;background:var(--teal)}
+.sl-dive{right:146px;bottom:103px;width:68px;height:68px;background:var(--sun);font-size:14px}
+.sl-sw{right:4px;bottom:126px;width:62px;height:62px;font-size:12px;background:var(--cream);color:var(--ink);text-shadow:none}
+.sl-lock{right:76px;bottom:112px;width:58px;height:58px;font-size:12px;background:var(--night2)}
+.sl-lock.on{background:var(--sun);box-shadow:inset 0 5px 0 rgba(255,244,224,.4),0 6px 0 var(--ink),0 0 0 3px var(--cream)}
 .sl-hidden{display:none!important}
 @media (orientation:landscape) and (max-width:700px), (max-height:330px){
   .sl-btns{transform:scale(.82);transform-origin:right bottom}

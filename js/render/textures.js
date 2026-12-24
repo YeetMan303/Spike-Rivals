@@ -86,196 +86,240 @@ function shade(hex, amt) {
 }
 
 // ---------------------------------------------------------------------------
-// Arena textures
+// Arena textures: "Sunset Arcade" (STYLE.md). Flat palette paint, the slanted
+// coral / yellow "spike line" band with ink edges, rounded heavy lettering.
+// No wood grain, no gloss: the 3D world is cel shaded.
 // ---------------------------------------------------------------------------
 
-/**
- * Lay out maple strips: narrow 7.5 cm boards running along the court with staggered butt joints.
- * Calls fill(x, y, w, h, plank) for each board and seam(x, y, w, h) for each joint.
- * Deterministic, so the colour and the roughness maps line up exactly.
- */
-function woodLayout(S, fill, seam) {
-  const r = rng(11);
-  const planks = 40; // 7.5 cm boards across a 3 m tile
-  const pw = S / planks;
-  for (let i = 0; i < planks; i++) {
-    let y = -r() * S;
-    while (y < S) {
-      const len = S * (0.28 + r() * 0.55);
-      fill(i * pw, y, pw, len, { tone: r(), warm: r(), grain: r(), knot: r() });
-      seam(i * pw, y + len - 1, pw, 1.4);
-      y += len;
-    }
-    seam(i * pw, 0, 1, S);
-  }
-  return { pw };
+export const PAL = {
+  ink: '#1B1033', indigo: '#2A1B5C', indigoHi: '#3B2A7A', coral: '#FF5A4E', sun: '#FFD23F',
+  teal: '#19C3B1', cream: '#FFF4E0', court: '#F2A65A', courtOut: '#E07B39', sand: '#F6D49A',
+};
+/** The motif angle: 20 degrees (bands rise at 20 deg, their ends are cut at 20 deg). */
+export const SPIKE_ANGLE = (20 * Math.PI) / 180;
+const SLANT = Math.tan(SPIKE_ANGLE);
+
+/** Rounded heavy display font (the UI's bundled Baloo 2 once it is loaded), with fallbacks. */
+export const DISPLAY_FONT = "'Baloo 2', 'Arial Rounded MT Bold', 'Arial Black', 'Trebuchet MS', sans-serif";
+const font = (px) => `800 ${px}px ${DISPLAY_FONT}`;
+
+/** The game's own word for wordmarks: the boot screen's GAME_NAME without "Volleyball". */
+export function brandWord() {
+  const n = String((globalThis.__slBoot && globalThis.__slBoot.name) || 'Spikeline Volleyball').trim();
+  const w = n.toUpperCase().split(/\s+/).filter(Boolean);
+  if (w.length > 1 && w[w.length - 1] === 'VOLLEYBALL') w.pop();
+  return w.join(' ') || 'SPIKELINE';
 }
 
-/** Lacquered maple court boards, colour map. One tile = 3 m x 3 m (repeat 3 x 6 over the court). */
-export function woodTexture(size = 1024) {
-  const S = size;
-  const c = makeCanvas(S, S);
-  const g = c.getContext('2d');
-  const k = S / 512;
-  const r = rng(12);
-  g.fillStyle = '#d9a873';
-  g.fillRect(0, 0, S, S);
-  woodLayout(S, (x, y, w, h, p) => {
-    // pale honey maple; boards differ a little in tone, a few run warmer
-    const hue = 30 + p.warm * 6;
-    const sat = 46 + p.warm * 16;
-    const lig = 60 + p.tone * 11;
-    g.fillStyle = `hsl(${hue},${sat}%,${lig}%)`;
-    g.fillRect(x, y, w, h);
-    // soft lengthwise colour drift along the board
-    const gr = g.createLinearGradient(0, y, 0, y + h);
-    gr.addColorStop(0, `hsla(${hue - 3},${sat}%,${lig - 6}%,${0.12 + p.grain * 0.12})`);
-    gr.addColorStop(0.5, 'rgba(0,0,0,0)');
-    gr.addColorStop(1, `hsla(${hue + 2},${sat}%,${lig + 5}%,${0.1 + p.tone * 0.1})`);
-    g.fillStyle = gr;
-    g.fillRect(x, y, w, h);
-    // fine straight grain
-    const lines = 5 + Math.floor(p.grain * 5);
-    for (let j = 0; j < lines; j++) {
-      g.strokeStyle = `hsla(${hue - 6},${sat + 6}%,${lig - 14 - r() * 10}%,${0.08 + r() * 0.14})`;
-      g.lineWidth = (0.5 + r() * 0.9) * k;
-      const gx = x + 1.5 * k + r() * (w - 3 * k);
-      const amp = (0.3 + r() * 1.1) * k;
-      g.beginPath();
-      g.moveTo(gx, y);
-      for (let s = 1; s <= 10; s++) g.lineTo(gx + Math.sin(s * 0.7 + j * 1.9) * amp, y + (h * s) / 10);
-      g.stroke();
+let rampTex = null;
+/** Shared 3-step toon ramp (shadow / half / lit) for MeshToonMaterial.gradientMap. */
+export function toonRamp() {
+  if (rampTex) return rampTex;
+  const d = new Uint8Array([0, 0, 0, 255, 118, 118, 118, 255, 255, 255, 255, 255]);
+  rampTex = new THREE.DataTexture(d, 3, 1, THREE.RGBAFormat);
+  rampTex.minFilter = THREE.NearestFilter;
+  rampTex.magFilter = THREE.NearestFilter;
+  rampTex.generateMipmaps = false;
+  rampTex.needsUpdate = true;
+  rampTex.dispose = () => {}; // shared by every venue material: never freed by one of them
+  return rampTex;
+}
+
+// Redraw canvas textures once the display font has loaded (textures are usually built first).
+function liveTexture(canvas, draw, opts) {
+  draw();
+  const tex = toTexture(canvas, opts);
+  try {
+    const fonts = typeof document !== 'undefined' && document.fonts;
+    if (fonts && fonts.load) {
+      fonts.load(font(40)).then((list) => {
+        if (list && list.length) { draw(); tex.needsUpdate = true; }
+      }).catch(() => {});
     }
-    // the odd small mineral streak / pin knot
-    if (p.knot > 0.86) {
-      const ky = y + h * (0.2 + r() * 0.6);
-      g.fillStyle = `hsla(${hue - 8},${sat}%,${lig - 22}%,0.35)`;
-      g.beginPath();
-      g.ellipse(x + w / 2, ky, w * 0.18, 3.5 * k, 0, 0, Math.PI * 2);
-      g.fill();
-    }
-  }, (x, y, w, h) => {
-    g.fillStyle = 'rgba(95,55,22,0.42)';
-    g.fillRect(x, y, w, h);
-  });
-  // very faint large-scale blotching so the 3 m repeat does not show
-  for (let i = 0; i < 26; i++) {
-    const x = r() * S, y = r() * S, rad = (60 + r() * 120) * k;
-    const gr = g.createRadialGradient(x, y, 0, x, y, rad);
-    gr.addColorStop(0, r() < 0.5 ? 'rgba(120,70,30,0.05)' : 'rgba(255,235,205,0.05)');
-    gr.addColorStop(1, 'rgba(0,0,0,0)');
-    g.fillStyle = gr;
-    g.fillRect(x - rad, y - rad, rad * 2, rad * 2);
-  }
-  return toTexture(c, { repeat: [3, 6] });
+  } catch (e) { /* no font loading API */ }
+  return tex;
 }
 
 /**
- * Roughness for the lacquered boards (green channel, as three.js reads it):
- * glossy boards with slightly different sheen, duller seams and faint scuffs.
+ * The spike line: a band (coral over sun yellow, ink edges) of length len and thickness th, centred
+ * at (cx, cy), rotated by rot (canvas radians; -SPIKE_ANGLE rises to the right), ends cut at 20 deg.
  */
-export function woodRoughnessTexture(size = 512) {
-  const S = size;
-  const c = makeCanvas(S, S);
-  const g = c.getContext('2d');
-  const r = rng(13);
-  const k = S / 512;
-  woodLayout(S, (x, y, w, h, p) => {
-    const v = Math.round(255 * (0.62 + p.tone * 0.16));
-    g.fillStyle = `rgb(${v},${v},${v})`;
-    g.fillRect(x, y, w, h);
-  }, (x, y, w, h) => {
-    g.fillStyle = 'rgb(255,255,255)';
-    g.fillRect(x, y, w, h);
-  });
-  // scuffs: short pale arcs where shoes slide
-  g.lineCap = 'round';
-  for (let i = 0; i < 90; i++) {
-    const x = r() * S, y = r() * S, rad = (6 + r() * 26) * k;
-    g.strokeStyle = `rgba(255,255,255,${0.12 + r() * 0.18})`;
-    g.lineWidth = (1 + r() * 2.5) * k;
+export function spikeBand(g, cx, cy, len, th, rot = -SPIKE_ANGLE, o = {}) {
+  const edge = o.edge ?? Math.max(1.5, th * 0.12);
+  const sk = th * SLANT;
+  g.save();
+  g.translate(cx, cy);
+  g.rotate(rot);
+  const poly = (y0, y1, col) => {
+    // parallelogram between y0 and y1 (y grows down), ends leaning like skewX(-20deg)
+    const x0 = -len / 2, x1 = len / 2;
+    const s0 = (y0 - th / 2) * SLANT, s1 = (y1 - th / 2) * SLANT;
     g.beginPath();
-    const a = r() * Math.PI * 2;
-    g.arc(x, y, rad, a, a + 0.5 + r() * 1.2);
-    g.stroke();
+    g.moveTo(x0 - s0, y0); g.lineTo(x1 - s0, y0); g.lineTo(x1 - s1, y1); g.lineTo(x0 - s1, y1);
+    g.closePath();
+    g.fillStyle = col;
+    g.fill();
+  };
+  if (o.shadow) { // solid offset ink shadow (sticker look)
+    g.save(); g.translate(o.shadow, o.shadow); poly(-th / 2, th / 2, PAL.ink); g.restore();
   }
-  return toTexture(c, { srgb: false, repeat: [3, 6] });
+  poly(-th / 2, th / 2, PAL.ink);
+  poly(-th / 2 + edge, 0, o.top || PAL.coral);
+  poly(0, th / 2 - edge, o.bottom || PAL.sun);
+  g.restore();
+  return sk;
 }
 
-/** Deep teal free zone (18 m x 28 m) with SPIKELINE painted behind both end lines. */
-export function freeZoneTexture() {
-  const W = 576; // 32 px per metre
-  const H = 896;
+/** Sticker lettering: cream (or fill) text, thick ink outline and a solid offset ink shadow. */
+function stickerText(g, text, x, y, px, o = {}) {
+  g.save();
+  g.font = font(px);
+  g.textAlign = o.align || 'center';
+  g.textBaseline = 'middle';
+  g.lineJoin = 'round';
+  if (o.rot) { g.translate(x, y); g.rotate(o.rot); x = 0; y = 0; }
+  const sh = o.shadow ?? px * 0.07;
+  g.lineWidth = o.line ?? px * 0.16;
+  g.strokeStyle = PAL.ink;
+  g.fillStyle = PAL.ink;
+  if (sh) { g.strokeText(text, x + sh, y + sh); g.fillText(text, x + sh, y + sh); }
+  g.strokeText(text, x, y);
+  g.fillStyle = o.fill || PAL.cream;
+  g.fillText(text, x, y);
+  g.restore();
+}
+
+/** Three-panel ball emblem (cream / coral / yellow) with an ink ring. */
+function ballEmblem(g, x, y, r) {
+  g.save();
+  g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fillStyle = PAL.cream; g.fill();
+  g.save();
+  g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.clip();
+  g.fillStyle = PAL.coral;
+  g.beginPath(); g.ellipse(x - r * 0.45, y - r * 0.55, r * 1.1, r * 0.5, -0.6, 0, Math.PI * 2); g.fill();
+  g.fillStyle = PAL.sun;
+  g.beginPath(); g.ellipse(x + r * 0.5, y + r * 0.5, r * 1.1, r * 0.48, -0.6, 0, Math.PI * 2); g.fill();
+  g.restore();
+  g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2);
+  g.lineWidth = Math.max(2, r * 0.14); g.strokeStyle = PAL.ink; g.stroke();
+  g.restore();
+}
+
+/**
+ * Court paint (9 m x 18 m, canvas top = far end z = -9): flat sand-orange, the front zones a
+ * shade deeper (zone shading for depth, done by the court's second material) and faint
+ * lighter bands every 1.5 m in the back zones (depth cue without extra lines).
+ * (Kept under the old name: the court used to be maple.)
+ */
+export function woodTexture(size = 1024) {
+  const H = Math.max(256, Math.min(2048, size));
+  const W = H / 2;
+  const ppm = H / 18;
   const c = makeCanvas(W, H);
   const g = c.getContext('2d');
-  const grad = g.createLinearGradient(0, 0, W, 0);
-  grad.addColorStop(0, '#0b3f57');
-  grad.addColorStop(0.5, '#0f5672');
-  grad.addColorStop(1, '#0b3f57');
-  g.fillStyle = grad;
-  g.fillRect(0, 0, W, H);
-  // fine sports-vinyl grain
-  const r = rng(5);
-  for (let i = 0; i < 9000; i++) {
-    g.fillStyle = r() < 0.5 ? `rgba(255,255,255,${0.015 + r() * 0.025})` : `rgba(0,0,0,${0.03 + r() * 0.04})`;
-    g.fillRect(r() * W, r() * H, 1 + r() * 1.5, 1 + r() * 1.5);
-  }
-  // the light banks are aimed at the court: the floor falls off towards the boards
-  const fall = g.createRadialGradient(W / 2, H / 2, H * 0.22, W / 2, H / 2, H * 0.62);
-  fall.addColorStop(0, 'rgba(0,0,0,0)');
-  fall.addColorStop(1, 'rgba(0,8,16,0.42)');
-  g.fillStyle = fall;
-  g.fillRect(0, 0, W, H);
-  const paint = (y, flip) => {
-    g.save();
-    g.translate(W / 2, y);
-    if (flip) g.rotate(Math.PI);
-    g.font = 'italic 900 58px "Arial Black", Impact, sans-serif';
-    g.textAlign = 'center';
-    g.textBaseline = 'middle';
-    g.fillStyle = 'rgba(120,220,235,0.22)';
-    g.fillText('SPIKELINE', 0, 0);
-    g.restore();
+  const draw = () => {
+    g.fillStyle = PAL.court;
+    g.fillRect(0, 0, W, H);
+    // back-zone depth bands: a faint lighter stripe every 1.5 m (reads distance without lines)
+    g.fillStyle = 'rgba(255,244,224,0.13)';
+    for (let m = 0; m < 6; m += 1.5) {
+      for (const s of [-1, 1]) {
+        const z = 3 + m + 0.75; // band centre (m from the net)
+        const y = H / 2 + s * z * ppm;
+        g.fillRect(0, y - 0.375 * ppm, W, 0.75 * ppm);
+      }
+    }
   };
-  // canvas top = far end (z = -14), readable from the team-0 camera
-  paint(H * 0.075, false);
-  paint(H * 0.925, true);
-  return toTexture(c);
+  return liveTexture(c, draw);
 }
 
-export function outerFloorTexture() {
-  const c = makeCanvas(256, 256);
+/**
+ * Free zone (18 m x 28 m, canvas top = far end): deeper orange, a big spike band slashing across
+ * each end zone (it passes "under" the court) and the wordmark on it, readable from each camera.
+ */
+export function freeZoneTexture() {
+  const W = 648; // 36 px per metre
+  const H = 1008;
+  const ppm = W / 18;
+  const c = makeCanvas(W, H);
   const g = c.getContext('2d');
-  g.fillStyle = '#16202c';
-  g.fillRect(0, 0, 256, 256);
-  g.strokeStyle = 'rgba(255,255,255,0.035)';
-  g.lineWidth = 2;
-  for (let i = 0; i <= 256; i += 64) {
-    g.beginPath(); g.moveTo(i, 0); g.lineTo(i, 256); g.stroke();
-    g.beginPath(); g.moveTo(0, i); g.lineTo(256, i); g.stroke();
-  }
-  return toTexture(c, { repeat: [16, 16] });
+  const draw = () => {
+    g.fillStyle = PAL.courtOut;
+    g.fillRect(0, 0, W, H);
+    // outer frame: an ink line with a cream pinstripe, 0.5 m inside the edge
+    g.strokeStyle = PAL.ink; g.lineWidth = 0.14 * ppm;
+    g.strokeRect(0.5 * ppm, 0.5 * ppm, W - ppm, H - ppm);
+    g.strokeStyle = 'rgba(255,244,224,0.55)'; g.lineWidth = 0.05 * ppm;
+    g.strokeRect(0.72 * ppm, 0.72 * ppm, W - 1.44 * ppm, H - 1.44 * ppm);
+    // end zones span 9..14 m from the centre: canvas y 0..5 m (far) and 23..28 m (near)
+    endMark(g, W / 2, 2.6 * ppm, ppm, false, 22);
+    endMark(g, W / 2, H - 2.6 * ppm, ppm, true, 22);
+  };
+  return liveTexture(c, draw);
 }
 
-/** Net mesh: 10 cm squares. One tile = 1 m x 1 m. */
+/** The end-zone mark: a long spike band with the wordmark sticker on it (flip: readable from the far end). */
+export function endMark(g, cx, cy, ppm, flip, bandLen = 22) {
+  const word = brandWord();
+  g.save();
+  g.translate(cx, cy);
+  if (flip) g.rotate(Math.PI);
+  spikeBand(g, 0, 0.35 * ppm, bandLen * ppm, 1.25 * ppm, -SPIKE_ANGLE, { shadow: 0.18 * ppm });
+  const px = Math.min(1.9 * ppm, (11 * ppm) / Math.max(5, word.length * 0.62));
+  stickerText(g, word, 0, -0.2 * ppm, px, { rot: -0.1 });
+  g.restore();
+}
+
+/** Beach decal (18 m x 7 m, transparent): the end-zone mark painted on the sand. */
+export function endDecalTexture() {
+  const W = 1024, H = 400;
+  const ppm = W / 18;
+  const c = makeCanvas(W, H);
+  const g = c.getContext('2d');
+  const draw = () => {
+    g.clearRect(0, 0, W, H);
+    endMark(g, W / 2, H / 2, ppm, false, 14);
+  };
+  return liveTexture(c, draw);
+}
+/** Arena floor outside the free zone: night indigo with faint slanted hatching. */
+export function outerFloorTexture() {
+  const S = 128;
+  const c = makeCanvas(S, S);
+  const g = c.getContext('2d');
+  g.fillStyle = PAL.indigo;
+  g.fillRect(0, 0, S, S);
+  g.fillStyle = 'rgba(27,16,51,0.55)';
+  for (let i = -1; i < 3; i++) {
+    g.beginPath();
+    g.moveTo(i * 64, S); g.lineTo(i * 64 + 22, S); g.lineTo(i * 64 + 22 + S * SLANT, 0); g.lineTo(i * 64 + S * SLANT, 0);
+    g.closePath(); g.fill();
+  }
+  return toTexture(c, { repeat: [12, 16] });
+}
+
+/** Net mesh: 10 cm ink squares with a cream highlight (reads on orange and on indigo). One tile = 1 m. */
 export function netTexture() {
   const S = 128;
   const c = makeCanvas(S, S);
   const g = c.getContext('2d');
   g.clearRect(0, 0, S, S);
-  g.strokeStyle = 'rgba(20,20,24,0.95)';
-  g.lineWidth = 2.2;
   const n = 10;
-  for (let i = 0; i <= n; i++) {
-    const p = (i * S) / n;
-    g.beginPath(); g.moveTo(p, 0); g.lineTo(p, S); g.stroke();
-    g.beginPath(); g.moveTo(0, p); g.lineTo(S, p); g.stroke();
-  }
+  const grid = (col, w, off) => {
+    g.strokeStyle = col; g.lineWidth = w;
+    for (let i = 0; i <= n; i++) {
+      const p = (i * S) / n + off;
+      g.beginPath(); g.moveTo(p, 0); g.lineTo(p, S); g.stroke();
+      g.beginPath(); g.moveTo(0, p); g.lineTo(S, p); g.stroke();
+    }
+  };
+  grid('rgba(27,16,51,0.92)', 3.2, 0);
+  grid('rgba(255,244,224,0.35)', 1, -1);
   return toTexture(c, { repeat: [9.5, 0.94] });
 }
 
-/** Red / white stripes for the antennas (tile = 2 stripes). */
-export function stripeTexture(a = '#e01e2b', b = '#ffffff') {
+/** Antenna stripes (tile = 2 stripes): coral / cream by default. */
+export function stripeTexture(a = PAL.coral, b = PAL.cream) {
   const c = makeCanvas(4, 16);
   const g = c.getContext('2d');
   g.fillStyle = a; g.fillRect(0, 0, 4, 8);
@@ -283,115 +327,96 @@ export function stripeTexture(a = '#e01e2b', b = '#ffffff') {
   return toTexture(c, { repeat: [1, 9], nearest: true });
 }
 
-/** Big SPIKELINE wall banner. */
-export function bannerTexture() {
+/** Wall banner (4:1): indigo sticker panel, spike band, ball emblem and a word (default: the game's). */
+export function bannerTexture(text) {
   const W = 1024;
   const H = 256;
   const c = makeCanvas(W, H);
   const g = c.getContext('2d');
-  const bg = g.createLinearGradient(0, 0, W, H);
-  bg.addColorStop(0, '#071a2e');
-  bg.addColorStop(0.5, '#0d3b5e');
-  bg.addColorStop(1, '#071a2e');
-  g.fillStyle = bg;
-  g.fillRect(0, 0, W, H);
-  // diagonal speed stripes
-  g.save();
-  g.globalAlpha = 0.18;
-  g.fillStyle = '#ffb703';
-  for (let i = -2; i < 14; i++) {
-    g.beginPath();
-    g.moveTo(i * 90, H);
-    g.lineTo(i * 90 + 40, H);
-    g.lineTo(i * 90 + 140, 0);
-    g.lineTo(i * 90 + 100, 0);
-    g.fill();
-  }
-  g.restore();
-  // borders
-  g.fillStyle = '#ffb703';
-  g.fillRect(0, 0, W, 10);
-  g.fillRect(0, H - 10, W, 10);
-  // ball emblem
-  const bx = 150;
-  const by = H / 2;
-  g.beginPath(); g.arc(bx, by, 78, 0, Math.PI * 2);
-  g.fillStyle = '#f7f3e8'; g.fill();
-  g.save();
-  g.beginPath(); g.arc(bx, by, 78, 0, Math.PI * 2); g.clip();
-  g.fillStyle = '#f4c430';
-  g.beginPath(); g.ellipse(bx - 30, by - 40, 90, 40, -0.6, 0, Math.PI * 2); g.fill();
-  g.fillStyle = '#1d3f8f';
-  g.beginPath(); g.ellipse(bx + 35, by + 40, 90, 38, -0.6, 0, Math.PI * 2); g.fill();
-  g.restore();
-  g.beginPath(); g.arc(bx, by, 78, 0, Math.PI * 2);
-  g.lineWidth = 6; g.strokeStyle = '#0a0f1a'; g.stroke();
-  // wordmark
-  g.font = 'italic 900 132px "Arial Black", Impact, sans-serif';
-  g.textBaseline = 'middle';
-  g.textAlign = 'left';
-  g.lineJoin = 'round';
-  g.lineWidth = 14;
-  g.strokeStyle = '#0a0f1a';
-  g.strokeText('SPIKELINE', 262, H / 2 - 6);
-  const tg = g.createLinearGradient(0, 40, 0, 200);
-  tg.addColorStop(0, '#ffffff');
-  tg.addColorStop(1, '#bfe9ff');
-  g.fillStyle = tg;
-  g.fillText('SPIKELINE', 262, H / 2 - 6);
-  g.font = 'bold 30px Arial, sans-serif';
-  g.fillStyle = '#ffb703';
-  g.fillText('V O L L E Y B A L L   A R E N A', 270, H - 34);
-  return toTexture(c);
+  const word = text || brandWord();
+  const draw = () => {
+    g.fillStyle = PAL.ink;
+    g.fillRect(0, 0, W, H);
+    g.fillStyle = PAL.indigo;
+    g.fillRect(14, 14, W - 28, H - 28);
+    // band rising through the panel
+    spikeBand(g, W * 0.52, H * 0.6, W * 1.25, 72, -SPIKE_ANGLE * 0.5, { shadow: 8 });
+    ballEmblem(g, 132, H / 2, 74);
+    const px = Math.min(150, (W - 330) / Math.max(4, word.length * 0.6));
+    stickerText(g, word, 250 + (W - 290) / 2, H / 2 - 6, px, { rot: -0.035 });
+    // corner chips
+    g.fillStyle = PAL.teal;
+    g.fillRect(W - 60, 24, 30, 10);
+    g.fillRect(W - 60, H - 34, 30, 10);
+  };
+  return liveTexture(c, draw);
 }
 
-/** Scrolling-style LED advertising boards (all text original). */
+/** Courtside boards strip (scrolls): stickers with the game's words on palette colours. */
 export function adBoardTexture() {
   const W = 2048;
-  const H = 64;
+  const H = 128;
   const c = makeCanvas(W, H);
   const g = c.getContext('2d');
   const segs = [
-    { t: 'SPIKELINE', bg: '#0a2540', fg: '#ffffff' },
-    { t: 'SERVE  •  SET  •  SPIKE', bg: '#ffb703', fg: '#0a2540' },
-    { t: 'DIG DEEP', bg: '#e63946', fg: '#ffffff' },
-    { t: 'SPIKELINE', bg: '#06d6a0', fg: '#0a2540' },
-    { t: 'BLOCK PARTY', bg: '#3a0ca3', fg: '#ffd60a' },
-    { t: 'SIDE OUT', bg: '#0a2540', fg: '#4cc9f0' },
+    { t: brandWord(), bg: PAL.indigo, fg: PAL.cream },
+    { t: 'SIDE OUT', bg: PAL.sun, fg: PAL.ink },
+    { t: 'DIG DEEP', bg: PAL.teal, fg: PAL.ink },
+    { t: brandWord(), bg: PAL.coral, fg: PAL.cream },
+    { t: 'BLOCK PARTY', bg: PAL.indigo, fg: PAL.sun },
+    { t: 'SERVE · SET · SPIKE', bg: PAL.cream, fg: PAL.ink },
   ];
   const sw = W / segs.length;
-  segs.forEach((s, i) => {
-    g.fillStyle = s.bg;
-    g.fillRect(i * sw, 0, sw, H);
-    g.fillStyle = s.fg;
-    g.font = 'italic 900 38px "Arial Black", Impact, sans-serif';
-    g.textAlign = 'center';
-    g.textBaseline = 'middle';
-    g.fillText(s.t, i * sw + sw / 2, H / 2 + 2);
-  });
-  // LED dot screen
-  g.fillStyle = 'rgba(0,0,0,0.18)';
-  for (let y = 0; y < H; y += 4) g.fillRect(0, y, W, 1);
-  return toTexture(c);
+  const draw = () => {
+    g.fillStyle = PAL.ink;
+    g.fillRect(0, 0, W, H);
+    segs.forEach((s, i) => {
+      const x0 = i * sw;
+      // slanted panel (ends cut at 20 deg), separated by ink gaps
+      g.beginPath();
+      g.moveTo(x0 + 6 + H * SLANT, 10); g.lineTo(x0 + sw - 6 + H * SLANT, 10);
+      g.lineTo(x0 + sw - 6, H - 10); g.lineTo(x0 + 6, H - 10);
+      g.closePath();
+      g.fillStyle = s.bg; g.fill();
+      // little spike band chip
+      spikeBand(g, x0 + 58, H / 2, 46, 34, 0, { edge: 4 });
+      g.save();
+      g.font = font(Math.min(70, (sw - 140) / Math.max(5, s.t.length * 0.56)));
+      g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.fillStyle = s.fg;
+      g.fillText(s.t, x0 + sw / 2 + 34, H / 2 + 4);
+      g.restore();
+    });
+  };
+  const tex = liveTexture(c, draw);
+  tex.wrapS = THREE.RepeatWrapping;
+  return tex;
 }
 
+/** Arena wall: night indigo, darker towards the roof, with slanted panel seams (one tile = 8 m x 16 m). */
 export function wallTexture() {
-  const W = 256;
+  const W = 128;
   const H = 256;
   const c = makeCanvas(W, H);
   const g = c.getContext('2d');
   const grad = g.createLinearGradient(0, 0, 0, H);
-  grad.addColorStop(0, '#0a1220');
-  grad.addColorStop(1, '#14233a');
+  grad.addColorStop(0, PAL.ink);
+  grad.addColorStop(0.55, '#231650');
+  grad.addColorStop(1, PAL.indigo);
   g.fillStyle = grad;
   g.fillRect(0, 0, W, H);
-  g.fillStyle = 'rgba(255,255,255,0.04)';
-  for (let x = 0; x < W; x += 64) g.fillRect(x, 0, 3, H);
-  g.fillStyle = 'rgba(76,201,240,0.10)';
-  g.fillRect(0, H * 0.78, W, 6);
-  return toTexture(c, { repeat: [12, 1] });
+  // slanted seams
+  g.fillStyle = 'rgba(59,42,122,0.55)';
+  for (const x of [20, 84]) {
+    g.beginPath();
+    g.moveTo(x, H); g.lineTo(x + 6, H); g.lineTo(x + 6 + H * 0.15, 0); g.lineTo(x + H * 0.15, 0);
+    g.closePath(); g.fill();
+  }
+  // a low coral / yellow trim line (stands' top edge height)
+  g.fillStyle = PAL.coral; g.fillRect(0, H * 0.86, W, 3);
+  g.fillStyle = PAL.sun; g.fillRect(0, H * 0.86 + 3, W, 3);
+  return toTexture(c, { repeat: [5, 1] });
 }
-
 /** Soft round blob: shadows, glows, dust. */
 export function radialTexture(color = '0,0,0', inner = 1, mid = 0.45) {
   const S = 128;

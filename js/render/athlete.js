@@ -13,8 +13,9 @@
 //         elL / elR ....... forearm + hand marker
 //
 // All segments except the torso are merged into ONE rigidly skinned mesh
-// (each vertex follows exactly one bone) with vertex colours and a material
-// shared by every athlete, so an athlete costs two draw calls (+2 for shadows).
+// (each vertex follows exactly one bone) with vertex colours and a cel-shaded
+// material shared by every athlete, so an athlete costs two draw calls (+2 for
+// shadows, +2 for the ink outline hull on Medium/High; see toon.js).
 //
 // Rotation conventions used by the poses (radians):
 //   hipX / shX  > 0 swings the limb forward (-z); shX = PI is straight up.
@@ -26,12 +27,13 @@
 
 import * as THREE from '../../lib/three.module.min.js';
 import { mat, mergeParts } from './geo.js';
-import { jerseyTexture } from './textures.js';
+import { makeCanvas, toTexture, readable } from './textures.js';
+import { toonMaterial, outlineMaterial, watchOutline, PALETTE } from './toon.js';
 
 /** Skin tones 0..5, light to deep (same values as the team builder). */
 export const SKIN_TONES = ['#f6d7c3', '#e8b896', '#d29a6e', '#a86e45', '#7a4b2c', '#4f2f1c'];
 
-export const BASE_H = 1.855; // model height at scale 1 (top of head)
+export const BASE_H = 1.945; // model height at scale 1 (top of the head)
 const HIP_Y = 0.97;          // pelvis centre above the soles
 const THIGH = 0.46;
 const SHIN = 0.48;           // knee to sole
@@ -375,97 +377,125 @@ const BLEND = { spike: 0.06, serve: 0.06, block: 0.08, jump: 0.08, set: 0.1, pas
 // how much the head turns to follow the ball
 const LOOK = { idle: 1, ready: 1, walk: 0.8, run: 0.6, pass: 1, set: 1, approach: 0.8, jump: 0.9,
   spike: 0.5, block: 0.8, toss: 0.7, serve: 0.4, dive: 0.3, celebrate: 0, sad: 0, bench: 0.8 };
+// ---------------------------------------------------------------------------
+// Look: "Sunset Arcade" toy athletes (STYLE.md). Chunky, about 5.5 heads tall: a big round head with
+// two dot eyes, mitten hands, big shoes, thick limbs; cel-shaded flat colours with an ink hull.
+// The skeleton (bone lengths, joint positions) is unchanged, so every pose still lines up with the sim.
+// ---------------------------------------------------------------------------
+const HR = 0.205;                 // head radius
+const HC = [0, 0.18, -0.01];      // head centre in the neck frame
+const HS = [0.97, 1.0, 0.95];     // head ellipsoid scale
+const INK = PALETTE.ink;
 
-// ---------------------------------------------------------------------------
-// Geometry for one athlete
-// ---------------------------------------------------------------------------
-const HC = [0, 0.175, 0]; // head centre in the neck frame
-const HR = 0.112;
+// shared materials (one program each, reused by every athlete)
+let MATS = null;
+function mats() {
+  if (MATS) return MATS;
+  MATS = {
+    body: toonMaterial({ vertexColors: true }),
+    bodyYou: toonMaterial({ vertexColors: true, rim: PALETTE.sun, rimStrength: 0.3 }),
+    ink: outlineMaterial(INK, 2.1, 0.009, 0.045),
+    sun: outlineMaterial(PALETTE.sun, 1.9, 0.012, 0.032),
+    sunInk: outlineMaterial(INK, 3.5, 0.022, 0.06),
+  };
+  return MATS;
+}
+
+/** Point on the head sphere: az = 0 back (+z), PI front (-z); el = 0 equator, PI/2 top. */
+function onHead(az, el, r = HR) {
+  return [HC[0] + r * HS[0] * Math.sin(az) * Math.cos(el), HC[1] + r * HS[1] * Math.sin(el),
+    HC[2] + r * HS[2] * Math.cos(az) * Math.cos(el)];
+}
 
 function hairParts(style, color) {
   const parts = [];
-  const cap = (rs, theta, tilt, ys = 1.1) => parts.push({
-    geo: new THREE.SphereGeometry(HR * rs, 14, 8, 0, TAU, 0, theta),
-    matrix: mat(HC, [tilt, 0, 0], [0.95, ys, 1.0]),
+  const cap = (rs, theta, tilt, ys = 1.06) => parts.push({
+    geo: new THREE.SphereGeometry(HR * rs, segs(16), segs(9, 5), 0, TAU, 0, theta),
+    matrix: mat(HC, [tilt, 0, 0], [HS[0], ys, HS[2]]),
     color,
+  });
+  const blob = (p, r, sc = [1, 1, 1], rot = [0, 0, 0]) => parts.push({
+    geo: ellipsoid(r * sc[0], r * sc[1], r * sc[2], 9, 6), matrix: mat(p, rot), color,
   });
   switch (style) {
     case 'bald':
       break;
     case 'buzz':
-      cap(1.035, 1.4, 0.4);
+      cap(1.035, 1.32, 0.42);
       break;
     case 'pony':
-      cap(1.07, 1.55, 0.45);
-      parts.push({ geo: new THREE.SphereGeometry(0.03, 8, 6), matrix: mat([0, 0.2, 0.125]), color });
-      parts.push({ geo: new THREE.CapsuleGeometry(0.032, 0.17, 3, 8), matrix: mat([0, 0.11, 0.16], [-0.35, 0, 0]), color });
+      cap(1.07, 1.48, 0.5);
+      blob(onHead(0, 0.35, HR * 1.05), 0.045);
+      parts.push({ geo: new THREE.CapsuleGeometry(0.05, 0.16, 3, segs(8)), matrix: mat([0, HC[1] - 0.06, HC[2] + HR * 1.12], [-0.45, 0, 0]), color });
       break;
     case 'bun':
-      cap(1.07, 1.5, 0.45);
-      parts.push({ geo: new THREE.SphereGeometry(0.056, 10, 8), matrix: mat([0, 0.285, 0.075]), color });
+      cap(1.07, 1.48, 0.5);
+      blob(onHead(0, 0.95, HR * 1.12), 0.078);
       break;
     case 'curly': {
-      cap(1.1, 1.6, 0.4);
-      for (const el of [0.3, 0.85, 1.35]) {
-        const n = el > 1.2 ? 3 : 9;
+      cap(1.1, 1.58, 0.4);
+      for (const el of [0.25, 0.8, 1.3]) {
+        const n = el > 1.2 ? 4 : 8;
         for (let i = 0; i < n; i++) {
           const az = (i / n) * TAU + el;
-          const front = Math.abs(wrapAngle(az - Math.PI)) < 1.0;
-          if (front && el < 1.0) continue;
-          const r = HR * 1.1;
-          const p = [HC[0] + r * 0.95 * Math.sin(az) * Math.cos(el), HC[1] + r * 1.1 * Math.sin(el),
-            HC[2] + r * Math.cos(az) * Math.cos(el)];
-          parts.push({ geo: new THREE.SphereGeometry(0.042, 7, 5), matrix: mat(p), color });
+          if (Math.abs(wrapAngle(az - Math.PI)) < 1.05 && el < 1.0) continue; // keep the face clear
+          blob(onHead(az, el, HR * 1.1), 0.058);
         }
       }
       break;
     }
     case 'long':
-      cap(1.08, 1.65, 0.5);
+      cap(1.08, 1.62, 0.5);
       parts.push({
-        geo: new THREE.CylinderGeometry(HR * 1.0, HR * 1.18, 0.27, 12, 1, true, -1.7, 3.4),
-        matrix: mat([0, 0.065, 0.015]),
+        geo: new THREE.CylinderGeometry(HR * 1.04, HR * 1.2, 0.3, segs(14), 1, true, -1.75, 3.5),
+        matrix: mat([0, HC[1] - 0.12, HC[2] + 0.012]),
         color,
       });
       break;
     case 'mohawk':
-      cap(1.02, 1.35, 0.4);
-      for (const e of [-0.45, 0, 0.45, 0.9, 1.35]) {
-        const m = mat(HC, [e, 0, 0]).multiply(mat([0, HR * 1.12, 0]));
-        parts.push({ geo: new THREE.BoxGeometry(0.03, 0.085, 0.09), matrix: m, color });
+      cap(1.02, 1.3, 0.42);
+      for (const e of [-0.5, -0.05, 0.4, 0.85, 1.3]) {
+        const m = mat(HC, [e, 0, 0]).multiply(mat([0, HR * 1.1, 0], [0, 0, 0], [1, 1, 1]));
+        parts.push({ geo: new THREE.ConeGeometry(0.04, 0.12, 5), matrix: m, color });
       }
       break;
     case 'braids':
-      cap(1.06, 1.55, 0.45);
-      for (let i = -2; i <= 2; i++) {
+      cap(1.06, 1.5, 0.5);
+      for (let i = -1.5; i <= 1.5; i++) {
         parts.push({
-          geo: new THREE.CapsuleGeometry(0.017, 0.22, 2, 6),
-          matrix: mat([i * 0.035, 0.06, 0.115 - Math.abs(i) * 0.008], [-0.15, 0, 0]),
+          geo: new THREE.CapsuleGeometry(0.026, 0.22, 2, segs(6)),
+          matrix: mat([i * 0.05, HC[1] - 0.13, HC[2] + HR * 0.92 - Math.abs(i) * 0.012], [-0.18, 0, 0]),
           color,
         });
       }
       break;
-    default: // short
-      cap(1.08, 1.5, 0.45);
+    default: // short: a cap with a chunky front swoop
+      cap(1.07, 1.42, 0.52);
+      blob(onHead(Math.PI + 0.42, 0.78, HR * 1.0), 0.06, [1.1, 0.75, 1]);
+      blob(onHead(Math.PI - 0.05, 0.82, HR * 1.02), 0.066, [1.15, 0.8, 1]);
+      blob(onHead(Math.PI - 0.5, 0.72, HR * 1.0), 0.056, [1.05, 0.72, 1]);
       break;
   }
   return parts;
 }
 
+// level of detail while a body is being built: 1 = full, ~0.62 = 'low' quality (fewer segments)
+let LOD = 1;
+const segs = (n, min = 5) => Math.max(min, Math.round(n * LOD));
+
 /**
  * Smooth limb by revolving a profile around the bone axis (y). prof: [[radius, y], ...] listed from
  * the top of the limb (y = 0 at the joint) down; ends with radius 0 so the limb is closed.
  */
-// level of detail while a body is being built: 1 = full, ~0.65 = 'low' quality (fewer segments)
-let LOD = 1;
-const segs = (n, min = 5) => Math.max(min, Math.round(n * LOD));
-
-function lathe(prof, seg = 12) {
-  seg = segs(seg, 7);
+function lathe(prof, seg = 10) {
+  seg = segs(seg, 6);
   const pts = [];
   for (let i = prof.length - 1; i >= 0; i--) pts.push(new THREE.Vector2(prof[i][0], prof[i][1]));
   return new THREE.LatheGeometry(pts, seg);
 }
+
+/** Widen a limb part around its bone axis (y) for the chunky toy look. */
+const fat = (g, k) => g.scale(k, 1, k);
 
 function ellipsoid(rx, ry, rz, w = 12, h = 8) {
   const g = new THREE.SphereGeometry(1, segs(w), segs(h, 4));
@@ -473,13 +503,13 @@ function ellipsoid(rx, ry, rz, w = 12, h = 8) {
   return g;
 }
 
-/** Torso shaped like a body (hips, waist, chest, sloped shoulders); same UVs as the jersey cylinder. */
+/** Chunky torso (wide shoulders, short waist); same UVs as the jersey cylinder. */
 function torsoGeometry() {
   const H = 0.52;
-  const g = new THREE.CylinderGeometry(1, 1, H, segs(24, 12), segs(10, 6), false, Math.PI / 2, TAU);
+  const g = new THREE.CylinderGeometry(1, 1, H, segs(20, 12), segs(7, 5), false, Math.PI / 2, TAU);
   // radius and depth along the height (t = 0 hem .. 1 shoulders)
-  const R = [[0, 0.17], [0.18, 0.16], [0.32, 0.158], [0.55, 0.182], [0.75, 0.2], [0.88, 0.204], [0.96, 0.192], [1, 0.165]];
-  const D = [[0, 0.64], [0.3, 0.6], [0.7, 0.66], [1, 0.6]];
+  const R = [[0, 0.2], [0.25, 0.194], [0.5, 0.208], [0.72, 0.232], [0.88, 0.24], [0.96, 0.226], [1, 0.18]];
+  const D = [[0, 0.7], [0.4, 0.68], [0.75, 0.7], [1, 0.64]];
   const curve = (tab, t) => {
     for (let i = 1; i < tab.length; i++) {
       if (t <= tab[i][0]) {
@@ -495,9 +525,8 @@ function torsoGeometry() {
     const y = pa.getY(i);
     const t = clamp((y + H / 2) / H, 0, 1);
     const r = curve(R, t);
-    // a touch wider across the shoulders than front-to-back
-    const wx = 1 + 0.12 * sstep(0.6, 1, t);
-    pa.setXYZ(i, pa.getX(i) * r * wx, y + H / 2, pa.getZ(i) * r * curve(D, t));
+    const wx = 1 + 0.1 * sstep(0.55, 1, t);
+    pa.setXYZ(i, pa.getX(i) * r * wx, y + H / 2 - 0.02, pa.getZ(i) * r * curve(D, t));
   }
   g.computeVertexNormals();
   return g;
@@ -509,59 +538,58 @@ function buildParts(look, colors) {
   const jersey = colors.jersey;
   const sleeves = look.sleeves || 'short';
   const bare = !!look.barefoot;
+  const hairCol = look.hairColor || '#2b1d14';
   const G = {};
 
   G.pelvis = ([
-    { geo: new THREE.CylinderGeometry(0.168, 0.18, 0.22, 18), matrix: mat([0, -0.02, 0], [0, 0, 0], [1, 1, 0.66]), color: colors.shorts },
-    // waistband
-    { geo: new THREE.CylinderGeometry(0.17, 0.17, 0.03, 18, 1, true), matrix: mat([0, 0.085, 0], [0, 0, 0], [1, 1, 0.66]), color: colors.sole },
+    { geo: new THREE.CylinderGeometry(0.2, 0.215, 0.24, segs(16)), matrix: mat([0, -0.03, 0], [0, 0, 0], [1, 1, 0.72]), color: colors.shorts },
+    // waistband in the team accent
+    { geo: new THREE.CylinderGeometry(0.203, 0.203, 0.035, segs(16), 1, true), matrix: mat([0, 0.075, 0], [0, 0, 0], [1, 1, 0.72]), color: colors.sole, noOutline: true },
   ]);
   G.thigh = ([
     // shorts leg, flared
-    { geo: new THREE.CylinderGeometry(0.098, 0.1, 0.2, 14), matrix: mat([0, -0.07, 0]), color: colors.shorts },
-    { geo: lathe([[0, 0.02], [0.07, 0.0], [0.086, -0.06], [0.087, -0.15], [0.079, -0.27], [0.066, -0.38], [0.056, -0.45], [0.045, -0.49], [0, -0.5]]), color: skin },
+    { geo: new THREE.CylinderGeometry(0.135, 0.145, 0.23, segs(12)), matrix: mat([0, -0.085, 0]), color: colors.shorts },
+    { geo: fat(lathe([[0, 0.03], [0.1, 0.01], [0.122, -0.08], [0.122, -0.2], [0.112, -0.33], [0.098, -0.44], [0.06, -0.5], [0, -0.52]]), 1.1), color: skin },
   ]);
   G.shin = ([
     // knee pad (rounded, sits on the front of the knee)
-    { geo: ellipsoid(0.066, 0.072, 0.064, 12, 8), matrix: mat([0, -0.015, -0.01]), color: colors.kneepads },
-    // calf with a muscle bulge, slim ankle
-    { geo: lathe([[0, 0.02], [0.05, 0.0], [0.057, -0.06], [0.061, -0.13], [0.054, -0.22], [0.042, -0.31], [0.035, -0.38], [0.033, -0.43], [0, -0.45]]), color: skin },
+    { geo: ellipsoid(0.128, 0.11, 0.124, 10, 7), matrix: mat([0, -0.025, -0.012]), color: colors.kneepads },
+    // chunky calf, slim ankle
+    { geo: fat(lathe([[0, 0.03], [0.088, 0.01], [0.098, -0.08], [0.094, -0.18], [0.082, -0.3], [0.068, -0.38], [0, -0.43]]), 1.15), color: skin },
   ]);
   if (bare) {
     G.shin.push(
-      { geo: ellipsoid(0.045, 0.03, 0.12, 10, 6), matrix: mat([0, -0.45, -0.05]), color: skin },
-      { geo: ellipsoid(0.04, 0.028, 0.05, 8, 5), matrix: mat([0, -0.448, 0.035]), color: skin },
+      { geo: ellipsoid(0.07, 0.042, 0.14, 10, 6), matrix: mat([0, -0.44, -0.05]), color: skin },
     );
   } else {
     G.shin.push(
       // sock
-      { geo: new THREE.CylinderGeometry(0.043, 0.04, 0.12, 12), matrix: mat([0, -0.37, 0]), color: '#f4f4f4' },
-      // shoe: rounded upper, toe box, heel counter and a thicker contrasting sole
-      { geo: ellipsoid(0.053, 0.042, 0.125, 14, 8), matrix: mat([0, -0.44, -0.05]), color: '#f2f2f2' },
-      { geo: ellipsoid(0.048, 0.05, 0.05, 10, 6), matrix: mat([0, -0.425, 0.03]), color: '#f2f2f2' },
-      { geo: new THREE.CylinderGeometry(1, 1, 0.024, 16), matrix: mat([0, -0.468, -0.045], [0, 0, 0], [0.058, 1, 0.138]), color: colors.sole },
-      // side stripe in the team accent
-      { geo: ellipsoid(0.055, 0.012, 0.08, 10, 4), matrix: mat([0, -0.445, -0.035]), color: colors.sole },
+      { geo: new THREE.CylinderGeometry(0.072, 0.068, 0.12, segs(10)), matrix: mat([0, -0.36, 0]), color: '#FFF4E0' },
+      // big toy shoe: rounded upper, heel, thick sole in the team accent
+      { geo: ellipsoid(0.084, 0.058, 0.16, 12, 7), matrix: mat([0, -0.425, -0.06]), color: '#FFF4E0' },
+      { geo: ellipsoid(0.078, 0.064, 0.078, 9, 6), matrix: mat([0, -0.418, 0.03]), color: '#FFF4E0' },
+      { geo: new THREE.CylinderGeometry(1, 1, 0.03, segs(14)), matrix: mat([0, -0.465, -0.05], [0, 0, 0], [0.09, 1, 0.17]), color: colors.sole },
     );
   }
   G.torso = torsoGeometry();
 
   const head = [
-    { geo: new THREE.CylinderGeometry(0.05, 0.058, 0.14, 12), matrix: mat([0, 0.03, 0.005]), color: skin },
-    { geo: new THREE.SphereGeometry(HR, segs(20), segs(14)), matrix: mat(HC, [0, 0, 0], [0.92, 1.08, 1.0]), color: skin },
-    // jaw and chin: narrows the lower face
-    { geo: ellipsoid(0.074, 0.06, 0.076, 14, 8), matrix: mat([0, 0.128, -0.03]), color: skin },
-    { geo: new THREE.SphereGeometry(0.026, 8, 6), matrix: mat([-0.102, 0.17, 0.01], [0, 0, 0], [0.5, 1, 0.8]), color: skin },
-    { geo: new THREE.SphereGeometry(0.026, 8, 6), matrix: mat([0.102, 0.17, 0.01], [0, 0, 0], [0.5, 1, 0.8]), color: skin },
-    { geo: ellipsoid(0.013, 0.024, 0.018, 8, 6), matrix: mat([0, 0.162, -0.108], [0.25, 0, 0]), color: skin },
-    // brows: a faint darker line so far-court faces read as faces
-    { geo: ellipsoid(0.06, 0.008, 0.012, 8, 4), matrix: mat([0, 0.198, -0.097], [-0.15, 0, 0]), color: look.hairColor || '#2b1d14' },
-    ...hairParts(look.hair || 'short', look.hairColor || '#2b1d14'),
+    { geo: new THREE.CylinderGeometry(0.075, 0.085, 0.1, segs(10)), matrix: mat([0, 0.02, 0.005]), color: skin },
+    { geo: new THREE.SphereGeometry(HR, segs(18), segs(12)), matrix: mat(HC, [0, 0, 0], HS), color: skin },
+    // ears
+    { geo: ellipsoid(0.02, 0.036, 0.03, 8, 5), matrix: mat([-HR * HS[0] - 0.004, HC[1] - 0.01, HC[2] + 0.01]), color: skin },
+    { geo: ellipsoid(0.02, 0.036, 0.03, 8, 5), matrix: mat([HR * HS[0] + 0.004, HC[1] - 0.01, HC[2] + 0.01]), color: skin },
+    // face: two tall dot eyes and chunky brows (no outline hull for these)
+    { geo: ellipsoid(0.03, 0.047, 0.02, 8, 6), matrix: mat(onHead(Math.PI + 0.36, 0.03, HR * 0.97), [0, -0.36, 0]), color: INK, noOutline: true },
+    { geo: ellipsoid(0.03, 0.047, 0.02, 8, 6), matrix: mat(onHead(Math.PI - 0.36, 0.03, HR * 0.97), [0, 0.36, 0]), color: INK, noOutline: true },
+    { geo: ellipsoid(0.036, 0.011, 0.016, 6, 4), matrix: mat(onHead(Math.PI + 0.4, 0.38, HR * 0.97), [0.35, -0.4, -0.18]), color: hairCol, noOutline: true },
+    { geo: ellipsoid(0.036, 0.011, 0.016, 6, 4), matrix: mat(onHead(Math.PI - 0.4, 0.38, HR * 0.97), [0.35, 0.4, 0.18]), color: hairCol, noOutline: true },
+    ...hairParts(look.hair || 'short', hairCol),
   ];
   if (look.headband) {
     head.push({
-      geo: new THREE.TorusGeometry(HR * 0.99, 0.015, 6, 20),
-      matrix: mat([0, 0.212, 0.0], [Math.PI / 2 + 0.25, 0, 0], [0.94, 1.08, 1]),
+      geo: new THREE.TorusGeometry(HR * 1.0, 0.022, 6, segs(20)),
+      matrix: mat([0, HC[1] + 0.05, HC[2] + 0.005], [Math.PI / 2 + 0.28, 0, 0], [HS[0], HS[2], 1]),
       color: look.headband,
     });
   }
@@ -570,22 +598,126 @@ function buildParts(look, colors) {
   const armTop = sleeves === 'tank' ? skin : jersey;
   const upper = [
     // deltoid: rounds the shoulder into the arm
-    { geo: ellipsoid(0.058, 0.072, 0.058, 12, 8), matrix: mat([0, -0.03, 0]), color: armTop },
-    { geo: lathe([[0, 0.0], [0.05, -0.03], [0.055, -0.09], [0.05, -0.18], [0.045, -0.27], [0.043, -0.33], [0, -0.36]]), color: sleeves === 'long' ? jersey : skin },
+    { geo: ellipsoid(0.11, 0.105, 0.106, 10, 7), matrix: mat([0, -0.03, 0]), color: armTop },
+    { geo: fat(lathe([[0, 0.0], [0.082, -0.03], [0.086, -0.1], [0.082, -0.2], [0.078, -0.3], [0.05, -0.36], [0, -0.37]]), 1.22), color: sleeves === 'long' ? jersey : skin },
   ];
   if (sleeves !== 'tank') {
-    upper.push({ geo: new THREE.CylinderGeometry(0.066, 0.06, 0.15, 14), matrix: mat([0, -0.065, 0]), color: jersey });
+    upper.push({ geo: new THREE.CylinderGeometry(0.118, 0.11, 0.16, segs(12)), matrix: mat([0, -0.07, 0]), color: jersey });
   }
   G.upper = upper;
   G.fore = ([
-    { geo: lathe([[0, 0.03], [0.044, 0.012], [0.049, -0.04], [0.044, -0.13], [0.035, -0.24], [0.031, -0.28], [0, -0.3]]), color: sleeves === 'long' ? jersey : skin },
-    // hand: palm + fingers block, and a thumb pointing forward
-    { geo: ellipsoid(0.035, 0.05, 0.02, 10, 6), matrix: mat([0, -0.335, -0.004]), color: skin },
-    { geo: ellipsoid(0.031, 0.035, 0.016, 8, 6), matrix: mat([0, -0.392, -0.006]), color: skin },
-    { geo: new THREE.CapsuleGeometry(0.011, 0.032, 2, 6), matrix: mat([0, -0.33, -0.03], [-0.6, 0, 0]), color: skin },
+    { geo: fat(lathe([[0, 0.04], [0.074, 0.02], [0.078, -0.06], [0.074, -0.16], [0.066, -0.27], [0.04, -0.31], [0, -0.32]]), 1.25), color: sleeves === 'long' ? jersey : skin },
+    // big mitten hand and a thumb
+    { geo: ellipsoid(0.09, 0.094, 0.062, 9, 6), matrix: mat([0, -0.36, -0.004]), color: skin },
+    { geo: ellipsoid(0.036, 0.05, 0.036, 6, 5), matrix: mat([0, -0.33, -0.072], [-0.6, 0, 0]), color: skin },
   ]);
-  if (look.wristband) G.fore.push({ geo: new THREE.CylinderGeometry(0.035, 0.035, 0.04, 10), matrix: mat([0, -0.265, 0]), color: look.wristband });
+  if (look.wristband) G.fore.push({ geo: new THREE.CylinderGeometry(0.088, 0.088, 0.05, segs(10)), matrix: mat([0, -0.27, 0]), color: look.wristband });
   return G;
+}
+
+// ---------------------------------------------------------------------------
+// Jersey: flat kit colours, the team pattern, a big ink-edged number on the back.
+// The torso cylinder starts at thetaStart = PI/2, so on this canvas:
+//   x = 0 right side seam, 128 FRONT centre, 256 left side, 384 BACK centre. Top = shoulders.
+// ---------------------------------------------------------------------------
+const JW = 512;
+const JH = 256;
+const FRONT = 128;
+const BACK = 384;
+const NUM_FONT = '"Baloo 2", "Arial Black", "Helvetica Neue", Arial, sans-serif'; // Baloo 2 is bundled in /fonts (index.html)
+
+function jerseyPattern(g, style, prim, sec, acc) {
+  g.fillStyle = prim;
+  g.fillRect(0, 0, JW, JH);
+  g.fillStyle = sec;
+  switch (style) {
+    case 'stripes':
+      for (let x = 8; x < JW; x += 64) g.fillRect(x, 0, 26, JH);
+      break;
+    case 'sash':
+      for (const [cx, dir] of [[FRONT, -1], [BACK, 1]]) {
+        g.save();
+        g.translate(cx, JH / 2);
+        g.rotate(dir * 0.62);
+        g.fillRect(-280, -34, 560, 68);
+        g.fillStyle = acc;
+        g.fillRect(-280, -42, 560, 8);
+        g.fillRect(-280, 34, 560, 8);
+        g.restore();
+        g.fillStyle = sec;
+      }
+      break;
+    case 'split':
+      g.fillRect(BACK, 0, JW - BACK, JH);
+      g.fillRect(0, 0, FRONT, JH);
+      g.fillStyle = acc;
+      g.fillRect(FRONT - 4, 0, 8, JH);
+      g.fillRect(BACK - 4, 0, 8, JH);
+      break;
+    case 'chevron':
+      for (const cx of [FRONT, BACK]) {
+        g.beginPath();
+        g.moveTo(cx - 150, 24); g.lineTo(cx, 130); g.lineTo(cx + 150, 24);
+        g.lineTo(cx + 150, 80); g.lineTo(cx, 186); g.lineTo(cx - 150, 80);
+        g.closePath();
+        g.fill();
+      }
+      break;
+    case 'hoops':
+      g.fillRect(0, 70, JW, 44);
+      g.fillRect(0, 168, JW, 44);
+      break;
+    case 'side':
+      g.fillRect(0, 0, 50, JH);
+      g.fillRect(JW - 50, 0, 50, JH);
+      g.fillRect(256 - 50, 0, 100, JH);
+      break;
+    default: // solid: chunky side panels
+      g.fillRect(0, 0, 22, JH);
+      g.fillRect(JW - 22, 0, 22, JH);
+      g.fillRect(256 - 22, 0, 44, JH);
+      break;
+  }
+}
+
+function toonJersey(team, player, libero, small) {
+  const c = makeCanvas(JW, JH);
+  const g = c.getContext('2d');
+  const col = (team && team.colors) || {};
+  const prim = libero ? (team.liberoColor || '#ffd60a') : (col.primary || '#1d3557');
+  const sec = libero ? (col.primary || '#1d3557') : (col.secondary || '#ffffff');
+  const acc = col.accent || sec;
+  jerseyPattern(g, libero ? 'solid' : (team && team.style) || 'solid', prim, sec, acc);
+  // collar band + V-neck, ink hem
+  g.fillStyle = libero ? sec : acc;
+  g.fillRect(0, 0, JW, 14);
+  g.beginPath();
+  g.moveTo(FRONT - 38, 10); g.lineTo(FRONT, 48); g.lineTo(FRONT + 38, 10); g.closePath();
+  g.fill();
+  g.fillStyle = INK;
+  g.fillRect(0, JH - 12, JW, 12);
+  if (player && player.num !== undefined && player.num !== null) {
+    const num = String(player.num);
+    const numCol = readable(prim, libero ? sec : (col.number || '#ffffff'));
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.lineJoin = 'round';
+    g.strokeStyle = INK;
+    // back: one huge number (reads from the camera behind your own team)
+    g.font = `800 ${num.length > 1 ? 150 : 168}px ${NUM_FONT}`;
+    g.lineWidth = 22;
+    g.strokeText(num, BACK, 136);
+    g.fillStyle = numCol;
+    g.fillText(num, BACK, 136);
+    // front: smaller number
+    g.font = `800 84px ${NUM_FONT}`;
+    g.lineWidth = 14;
+    g.strokeText(num, FRONT + 4, 128);
+    g.fillText(num, FRONT + 4, 128);
+  }
+  const tex = toTexture(c, { mipmaps: !small });
+  tex.anisotropy = 4;
+  return tex;
 }
 
 // ---------------------------------------------------------------------------
@@ -597,9 +729,10 @@ export class Athlete {
    * @param {object} o.team      team definition
    * @param {object|null} o.player  roster entry (null for the referee)
    * @param {boolean} o.libero
-   * @param {THREE.Material} o.bodyMaterial  shared vertex-colour material
+   * @param {THREE.Material} [o.bodyMaterial]  ignored since the cel-shaded restyle: every athlete
+   *        shares this module's toon material (kept in the signature for compatibility)
    * @param {number} o.seed       any number, varies idle motion / celebration style
-   * @param {'low'|'high'} [o.detail]  'low': fewer segments (low quality setting)
+   * @param {'low'|'high'} [o.detail]  'low': fewer segments and no ink outline (low quality setting)
    */
   constructor(o) {
     const team = o.team || {};
@@ -620,13 +753,14 @@ export class Athlete {
     this.scale = height / BASE_H;
     this.seed = Number(o.seed) || 0;
     this.variant = Math.abs(Math.floor(this.seed * 7.31)) % 6;
+    const low = o.detail === 'low';
 
-    LOD = o.detail === 'low' ? 0.62 : 1;
+    LOD = low ? 0.62 : 1;
     const G = buildParts(look, colors);
     LOD = 1;
-    const bm = o.bodyMaterial;
-    this.jerseyTex = jerseyTexture(team, o.player || null, libero);
-    this.jerseyMat = new THREE.MeshStandardMaterial({ map: this.jerseyTex, roughness: 0.62, metalness: 0, envMapIntensity: 0.6 });
+    const M = mats();
+    this.jerseyTex = toonJersey(team, o.player || null, libero, low);
+    this.jerseyMat = toonMaterial({ map: this.jerseyTex });
 
     // --- skeleton (bones are plain Object3Ds, so the poses rotate them directly)
     const bones = [];
@@ -645,7 +779,7 @@ export class Athlete {
     };
     const pelvis = (this.pelvis = bone(null, 0, HIP_Y, 0));
     const leg = (side) => {
-      const hip = bone(pelvis, side * 0.095, -0.03, 0);
+      const hip = bone(pelvis, side * 0.1, -0.03, 0);
       const knee = bone(hip, 0, -THIGH, 0);
       return { hip, knee, foot: marker(knee, 0, -SHIN, -0.03) };
     };
@@ -655,22 +789,25 @@ export class Athlete {
     const neck = (this.neck = bone(spine, 0, 0.53, 0));
     neck.rotation.order = 'YXZ';
     this.headMark = marker(neck, 0, 0.05, 0);
+    this.headTop = marker(neck, 0, HC[1] + HR * 1.1, 0); // top of the hair, for markers above the head
     const arm = (side) => {
-      const sh = bone(spine, side * 0.215, 0.465, 0);
+      const sh = bone(spine, side * 0.235, 0.465, 0);
       const el = bone(sh, 0, -UPPER, 0);
       return { sh, el, hand: marker(el, 0, -FORE, 0) };
     };
     this.armL = arm(-1);
     this.armR = arm(1);
 
-    // --- one rigidly skinned mesh for everything but the jersey torso (1 draw call)
+    // --- one rigidly skinned mesh for everything but the jersey torso (1 draw call),
+    //     plus a slightly simpler copy without the face details for the ink hull
     pelvis.updateMatrixWorld(true); // bind pose, relative to the skinned mesh
     const parts = [];
     const addSeg = (list, b) => {
       const bi = bones.indexOf(b);
       const bm4 = b.matrixWorld.clone();
       for (const part of list) {
-        parts.push({ geo: part.geo, color: part.color, skin: bi, matrix: bm4.clone().multiply(part.matrix || new THREE.Matrix4()) });
+        parts.push({ geo: part.geo, color: part.color, skin: bi, noOutline: !!part.noOutline,
+          matrix: bm4.clone().multiply(part.matrix || new THREE.Matrix4()) });
       }
     };
     addSeg(G.pelvis, pelvis);
@@ -684,24 +821,34 @@ export class Athlete {
       addSeg(G.fore, am.el);
     }
     const bodyGeo = mergeParts(parts, { skin: true });
+    const hullGeo = mergeParts(parts.filter((p) => !p.noOutline), { skin: true, color: false });
     for (const part of parts) part.geo.dispose();
-    this.geos = [bodyGeo, G.torso];
+    this.geos = [bodyGeo, hullGeo, G.torso];
 
     const root = (this.root = new THREE.Group());
-    const body = new THREE.Group();
+    const body = (this.body = new THREE.Group());
     body.scale.setScalar(this.scale);
     root.add(body);
-    const skinned = new THREE.SkinnedMesh(bodyGeo, bm);
+    const skinned = new THREE.SkinnedMesh(bodyGeo, M.body);
     skinned.frustumCulled = false; // bones move far from the bind pose (dives, jumps)
     skinned.add(pelvis);
     body.add(skinned);
     root.updateMatrixWorld(true);
     this.skeleton = new THREE.Skeleton(bones);
     skinned.bind(this.skeleton);
+    this.skinned = skinned;
 
     const torso = new THREE.Mesh(G.torso, this.jerseyMat);
     spine.add(torso);
     this.meshes = [skinned, torso];
+
+    // ink hull (created on demand): hull = [body, torso]; outer = wider ink ring around the yellow
+    // "you" hull, so the highlighted athlete reads as a sticker on any floor
+    this.hull = null;
+    this.outer = null;
+    this.outlinesOn = !low;
+    this.highlight = false;
+    this.refreshHulls();
 
     // animation state
     this.cur = neutral({});
@@ -725,6 +872,52 @@ export class Athlete {
     this.lookPitch = 0;
     this.pinOffset = 0;
     this.time = 0;
+  }
+
+  makeHull(material) {
+    const sk = new THREE.SkinnedMesh(this.geos[1], material);
+    sk.frustumCulled = false;
+    this.body.add(sk);
+    sk.bind(this.skeleton, this.skinned.bindMatrix);
+    const to = new THREE.Mesh(this.geos[2], material);
+    this.spine.add(to);
+    watchOutline(sk);
+    watchOutline(to);
+    return [sk, to];
+  }
+
+  refreshHulls() {
+    const M = mats();
+    const needHull = this.outlinesOn || this.highlight;
+    if (needHull && !this.hull) this.hull = this.makeHull(M.ink);
+    if (this.hull) {
+      const m = this.highlight ? M.sun : M.ink;
+      for (const h of this.hull) { h.visible = needHull; h.material = m; }
+    }
+    const needOuter = this.highlight && this.outlinesOn;
+    if (needOuter && !this.outer) this.outer = this.makeHull(M.sunInk);
+    if (this.outer) for (const h of this.outer) h.visible = needOuter;
+    // warm yellow rim on the highlighted athlete
+    this.skinned.material = this.highlight ? M.bodyYou : M.body;
+    const u = this.jerseyMat.toonUniforms;
+    u.uRimCol.value.set(this.highlight ? PALETTE.sun : PALETTE.cream);
+    u.uRim.value = this.highlight ? 0.3 : 0.22;
+  }
+
+  /** Ink outlines on / off (off on the Low tier; the highlighted athlete keeps its yellow hull). */
+  setOutlines(on) {
+    on = !!on;
+    if (on === this.outlinesOn) return;
+    this.outlinesOn = on;
+    this.refreshHulls();
+  }
+
+  /** "Your player": yellow hull + outer ink hull + yellow rim. */
+  setHighlight(on) {
+    on = !!on;
+    if (on === this.highlight) return;
+    this.highlight = on;
+    this.refreshHulls();
   }
 
   setShadows(on) {

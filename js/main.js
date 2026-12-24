@@ -13,6 +13,7 @@ import { unlockAudio, playEvents, sfx } from './game/audio.js';
 // [audio] music engine + Music & sound settings (js/game/music.js, js/game/audio-settings.js)
 import { AUDIO_DEFAULTS, applyAudioSettings, audioFrame } from './game/music.js';
 import { audioSettings } from './game/audio-settings.js';
+import { wordmark } from './ui/brand.js'; // [ui] title wordmark; the game's name lives in index.html (GAME_NAME)
 import {
   getRoom, makeCode, cleanCode, roomName, cleanName, encodeSnap, createMirror, applySnap, extrapolate,
   makeInputSender, makeInputReader, packTeam, unpackTeam, SNAP_EVENTS,
@@ -217,8 +218,7 @@ function home() {
   endGame();
   const p = el('div', 'screen home');
   const box = el('div', 'homebox');
-  const logo = el('div', 'logo'); logo.innerHTML = '<span>SPIKE</span>LINE<small>VOLLEYBALL</small>';
-  box.appendChild(logo);
+  box.appendChild(wordmark('wm-title')); // [ui]
   const b = el('div', 'homebtns');
   b.append(
     btn('Play vs Bots', 'big primary', () => quickSetup()),
@@ -280,7 +280,7 @@ function howTo(back) {
   t.innerHTML = `
   <p><b>Move</b> with the stick on the left side of the screen (or WASD / arrows). With auto-move on, your player runs to the right spot when you let go.</p>
   <p><b>Serve</b> · Move left or right behind the end line. Tap <b>SERVE</b> to toss, aim with the stick, then tap <b>HIT</b> when the ring closes.</p>
-  <p><b>Pass / dig:</b> a ring closes around the ball as it drops toward you. Tap <b>PASS</b> when it closes (it turns green). Perfect timing gives your setter a perfect ball.</p>
+  <p><b>Pass / dig:</b> a ring closes around the ball as it drops toward you. Tap <b>PASS</b> when it closes (it lights up). Perfect timing gives your setter a perfect ball.</p>
   <p><b>Dive</b> · For a ball out of reach, tap <b>DIVE</b> just before it drops. Push the stick toward the ball or leave it centered to dive toward its path. Your player digs on contact and takes a moment to get up.</p>
   <p><b>Set:</b> push the stick to call the set, then tap <b>SET</b> when the ring closes. Left = outside, Up = quick to the middle, Right = right side, Down = back-row pipe. No direction lets the setter pick.</p>
   <p><b>Spike</b> · Aim the red target with the left stick. Push up for depth or pull down for a tip. Tap <b>SPIKE</b> to lock in your aim. On the wings and in beach mode, tap <b>JUMP</b> as the set rises.</p>

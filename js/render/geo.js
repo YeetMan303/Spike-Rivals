@@ -146,3 +146,68 @@ export function floorRects(rects, height = 0) {
   g.computeBoundingSphere();
   return g;
 }
+
+// ---------------------------------------------------------------------------
+// Ink outlines (inverted hull) for props. outlineGeometry() returns a copy whose normals are
+// averaged over vertices that share a position, so boxes and capped cylinders get one closed
+// hull instead of split faces. inkMaterial() draws it back-faces only, pushed out along those
+// normals by a fixed world width (m). Cheap: one extra draw per prop, no post-processing.
+// ---------------------------------------------------------------------------
+
+/** @param {THREE.BufferGeometry} geo */
+export function outlineGeometry(geo) {
+  const pa = geo.attributes.position;
+  const na = geo.attributes.normal;
+  const out = new THREE.BufferGeometry();
+  out.setAttribute('position', pa.clone());
+  if (geo.index) out.setIndex(geo.index.clone());
+  const n = new Float32Array(pa.count * 3);
+  const sum = new Map();
+  const keyOf = (i) => `${Math.round(pa.getX(i) * 2000)},${Math.round(pa.getY(i) * 2000)},${Math.round(pa.getZ(i) * 2000)}`;
+  for (let i = 0; i < pa.count; i++) {
+    const k = keyOf(i);
+    let s = sum.get(k);
+    if (!s) { s = [0, 0, 0]; sum.set(k, s); }
+    if (na) { s[0] += na.getX(i); s[1] += na.getY(i); s[2] += na.getZ(i); }
+  }
+  for (let i = 0; i < pa.count; i++) {
+    const s = sum.get(keyOf(i));
+    _v.set(s[0], s[1], s[2]);
+    if (_v.lengthSq() < 1e-8) _v.set(0, 1, 0);
+    _v.normalize();
+    n[i * 3] = _v.x; n[i * 3 + 1] = _v.y; n[i * 3 + 2] = _v.z;
+  }
+  out.setAttribute('normal', new THREE.BufferAttribute(n, 3));
+  out.computeBoundingSphere();
+  return out;
+}
+
+/**
+ * Ink hull material. width: how far the hull sticks out (m).
+ * @param {number} width
+ * @param {string|number} color
+ */
+export function inkMaterial(width = 0.03, color = '#1B1033') {
+  const m = new THREE.MeshBasicMaterial({ color, side: THREE.BackSide });
+  const u = { uInkW: { value: width } };
+  m.inkUniforms = u;
+  m.onBeforeCompile = (sh) => {
+    sh.uniforms.uInkW = u.uInkW;
+    sh.vertexShader = sh.vertexShader
+      .replace('void main() {', 'uniform float uInkW;\nvoid main() {')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\n  transformed += normalize(normal) * uInkW;');
+  };
+  m.customProgramCacheKey = () => 'sl-env-ink';
+  return m;
+}
+
+/** A hull mesh for `mesh` (same transform, added as its child). */
+export function addOutline(mesh, material, geo = null) {
+  const o = new THREE.Mesh(geo || outlineGeometry(mesh.geometry), material);
+  o.name = 'ink';
+  o.castShadow = false;
+  o.receiveShadow = false;
+  o.raycast = () => {};
+  mesh.add(o);
+  return o;
+}

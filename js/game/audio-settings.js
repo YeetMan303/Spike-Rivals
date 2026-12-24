@@ -10,7 +10,7 @@ export function audioSettings(S, save, { row, seg, el, btn }) {
   const slider = (key) => {
     const w = el('div', 'vol');
     const r = el('input'); r.type = 'range'; r.min = '0'; r.max = '100'; r.step = '5'; r.value = String(Math.round((S[key] ?? 0.6) * 100));
-    r.style.cssText = 'width:min(220px,48vw);accent-color:#ffb703;touch-action:pan-x';
+    r.style.cssText = 'width:min(220px,48vw);accent-color:#FFD23F;touch-action:pan-x';
     const v = el('span', 'dim', `${r.value}%`); v.style.minWidth = '38px';
     r.addEventListener('input', () => { S[key] = +r.value / 100; v.textContent = `${r.value}%`; apply(); });
     r.addEventListener('change', () => save());
