@@ -30,6 +30,7 @@ import { buildArena, REF_STAND } from './arena.js';
 import { Athlete, ANIMS, SKIN_TONES } from './athlete.js';
 import { createBall, createHelpers, createFx, createPlayerBlobs } from './effects.js';
 import { createMarkers } from './markers.js'; // [chars]
+import { buildColiseum, COLISEUM_FOG } from './coliseum.js'; // [coliseum]
 import { netHeight } from '../sim/core.js';
 
 export { ANIMS };
@@ -150,19 +151,26 @@ export function createRenderer(canvas, opts = {}) {
       scene.fog.color.set('#F59A78'); // [env] sunset haze over the far sand and sea
       scene.fog.near = 48; scene.fog.far = 150; // [env]
     },
+    coliseum() { // [coliseum] night bowl: the far tiers fade into indigo
+      scene.background.set('#1B1033'); // [coliseum]
+      scene.fog.color.set(COLISEUM_FOG.color); // [coliseum]
+      scene.fog.near = COLISEUM_FOG.near; scene.fog.far = COLISEUM_FOG.far; // [coliseum]
+    },
   };
   LIGHT.indoor();
 
   // ---------------------------------------------------------------- world
   const arena = buildArena({ quality, anisotropy });
   scene.add(arena.group);
+  const colis = buildColiseum({ quality, anisotropy, parts: arena.parts }); // [coliseum] championship venue
+  scene.add(colis.group, colis.fxGroup); // [coliseum]
 
   const bodyMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.72, metalness: 0, envMapIntensity: 0.6 });
   const athleteGroup = new THREE.Group();
   scene.add(athleteGroup);
   let athletes = [];      // index = player id (team * 7 + roster index)
   let teamsKey = null;
-  let venue = 'indoor';   // 'beach' for the 2v2 mode (state.cfg.beach)
+  let venue = 'indoor';   // 'beach' for the 2v2 mode (state.cfg.beach); 'coliseum' for cfg.venue === 'coliseum' [coliseum]
 
   const referee = new Athlete({ team: REF_TEAM, player: REF_PLAYER, libero: false, bodyMaterial, seed: 3.3 });
   referee.setShadows(TIERS[quality].shadows);
@@ -275,6 +283,7 @@ export function createRenderer(canvas, opts = {}) {
       }
     }
     arena.setTeams(teams);
+    colis.setTeams(teams); // [coliseum] fan colours, card stunts
     teamsKey = keyOf(teams);
   }
 
@@ -286,17 +295,19 @@ export function createRenderer(canvas, opts = {}) {
   }
 
   function setVenue(v) {
-    const b = v === 'beach';
-    if ((venue === 'beach') === b) return;
-    venue = b ? 'beach' : 'indoor';
+    v = v === 'beach' ? 'beach' : v === 'coliseum' ? 'coliseum' : 'indoor'; // [coliseum]
+    if (venue === v) return; // [coliseum]
+    const kitChange = (venue === 'beach') !== (v === 'beach'); // [coliseum] indoor <-> coliseum keeps the kit
+    venue = v; // [coliseum]
     arena.setVenue(venue);
+    colis.setActive(venue === 'coliseum'); // [coliseum]
     LIGHT[venue](); // [env] no environment maps to swap
-    teamsKey = null; // rebuild the athletes in the right kit
+    if (kitChange) teamsKey = null; // rebuild the athletes in the right kit [coliseum]
   }
 
   function keyOf(teams) {
     if (!Array.isArray(teams)) return null;
-    return teams.map((t) => (t ? `${t.id}:${t.name}:${t.style}:${t.colors && t.colors.primary}` : '-')).join('|') + '|' + venue + '|' + (quality === 'low' ? 'lo' : 'hi');
+    return teams.map((t) => (t ? `${t.id}:${t.name}:${t.style}:${t.colors && t.colors.primary}` : '-')).join('|') + '|' + (venue === 'beach' ? 'beach' : 'indoor') + '|' + (quality === 'low' ? 'lo' : 'hi'); // [coliseum] kit key
   }
 
   function handleEvents(events) {
@@ -310,6 +321,7 @@ export function createRenderer(canvas, opts = {}) {
     eventSig = sig;
     fx.handle(events);
     for (const e of events) if (e && e.type === 'point') excite = 1;
+    for (const e of events) if (e && e.type === 'match' && venue === 'coliseum') colis.celebrate({ team: e.team }); // [coliseum] the final is won
   }
 
   function updateCamera(state, view, dt) {
@@ -334,6 +346,8 @@ export function createRenderer(canvas, opts = {}) {
     const follow = ballOn ? clamp((Number(b.x) || 0) * CAM.followX, -CAM.maxFollow, CAM.maxFollow) : 0;
     wantPos.set(follow * 0.6, CAM.pos.y * ck + 1.2 * dolly, zs * (CAM.pos.z * ck + lean * 0.35 + 3 * dolly));
     wantTgt.set(follow, CAM.target.y - 0.3 * dolly, zs * (CAM.target.z * ck + lean + 1.0 * dolly));
+    const crane = colis.cameraOverride(); // [coliseum] slow crane over the bowl while the champions celebrate
+    if (crane) { wantPos.copy(crane.pos); wantTgt.copy(crane.tgt); } // [coliseum]
     if (!camReady) {
       camPos.copy(wantPos);
       camTgt.copy(wantTgt);
@@ -371,7 +385,7 @@ export function createRenderer(canvas, opts = {}) {
     }
 
     if (state) {
-      setVenue(state.cfg?.beach ? 'beach' : 'indoor');
+      setVenue(state.cfg?.beach ? 'beach' : (state.cfg?.venue === 'coliseum' ? 'coliseum' : 'indoor')); // [coliseum] cfg.venue
       arena.setNetHeight(netHeight(state.cfg?.division));
     }
     if (state) { const big = !!(state.cfg && state.cfg.bigCourt && !state.cfg.beach); if (arena.courtSize && arena.courtSize.big !== big) { arena.setCourtSize(big, big ? 5.4 : 4.5, big ? 10.8 : 9, big ? 1 + 2 * (10.8 - 1) / 8 : 3); refState.x = REF_STAND.x + arena.courtSize.standDx; } }
@@ -428,6 +442,7 @@ export function createRenderer(canvas, opts = {}) {
     markers.update(view, playersById, athletes, state, camera, time); // [chars]
     fx.update(dt, camera);
     arena.update(time, { excite, camZ: camera.position.z, benchSpots });
+    colis.update(time, dt, { excite, phase: state && state.phase, state, camera }); // [coliseum]
 
     renderer.render(scene, camera);
   }
@@ -453,6 +468,7 @@ export function createRenderer(canvas, opts = {}) {
     for (const a of athletes) if (a) a.setShadows(T.shadows);
     referee.setShadows(T.shadows);
     arena.setQuality(quality);
+    colis.setQuality(quality); // [coliseum]
     blobs.setQuality(quality);
     markers.setQuality(quality); ball.setQuality(quality); referee.setOutlines(quality !== 'low'); // [chars]
     // materials must recompile when shadows are switched
@@ -493,6 +509,7 @@ export function createRenderer(canvas, opts = {}) {
     disposeAthletes();
     referee.dispose();
     arena.dispose();
+    colis.dispose(); // [coliseum]
     ball.dispose();
     helpers.dispose();
     markers.dispose(); // [chars]
@@ -512,6 +529,8 @@ export function createRenderer(canvas, opts = {}) {
     setQuality,
     setVenue,
     // extras (not required by INTERFACE.md)
+    celebrate: (o) => colis.celebrate(o || {}), // [coliseum] confetti + fireworks (+ crane in the coliseum); { team, crane }
+    getVenue: () => venue, // [coliseum]
     dispose,
     getQuality: () => quality,
     isAutoQuality: () => autoQ,

@@ -492,13 +492,16 @@ export function buildArena({ quality = 'high', anisotropy = 4 } = {}) {
   let venue = 'indoor';
   // 'beach': sand, tape lines, narrower net and beach posts; 'indoor': the painted court
   function setVenue(v) {
-    const b = v === 'beach';
-    if ((venue === 'beach') === b) return;
-    venue = b ? 'beach' : 'indoor';
+    v = v === 'beach' ? 'beach' : v === 'coliseum' ? 'coliseum' : 'indoor'; // [coliseum] third venue: indoor court, coliseum.js does the rest
+    if (venue === v) return; // [coliseum]
+    venue = v; // [coliseum]
+    const b = v === 'beach', col = v === 'coliseum'; // [coliseum]
+    const kit = b ? 'beach' : 'indoor'; // [coliseum]
     for (const m of indoorOnly) m.visible = !b;
-    for (const m of indoorDecor) m.visible = !b;
-    for (const st of stands) st.mesh.geometry = st.geos[venue];
-    crowdMat.color.copy(CROWD_TINT[venue]);
+    for (const m of indoorDecor) m.visible = !b && !col; // [coliseum] walls, banners, lamps: not in the coliseum
+    outer.visible = !b && !col; // [coliseum] the coliseum lays its own floor
+    for (const st of stands) st.mesh.geometry = st.geos[kit]; // [coliseum]
+    crowdMat.color.copy(CROWD_TINT[kit]); // [coliseum]
     beach.group.visible = b;
     net.scale.x = b ? BEACH_COURT.netW / 9.5 : courtSize.netScale;
   }
@@ -576,6 +579,7 @@ export function buildArena({ quality = 'high', anisotropy = 4 } = {}) {
       let vis = true;
       if (st.key === 'endNear') vis = !(o.camZ > 10);
       if (st.key === 'endFar') vis = !(o.camZ < -10);
+      if (venue === 'coliseum') vis = false; // [coliseum] the coliseum has its own bowl and crowd
       st.mesh.visible = vis;
       st.bodies.visible = vis;
       st.heads.visible = vis;
@@ -621,5 +625,6 @@ export function buildArena({ quality = 'high', anisotropy = 4 } = {}) {
 
   function setNetHeight(height) { net.position.y = height - 2.43; }
 
-  return { group, setQuality, setTeams, update, dispose, benches, setVenue, setCourtSize, setNetHeight, courtSize };
+  const parts = { freeZone, boardFace }; // [coliseum] the coliseum dresses these in championship trim
+  return { group, setQuality, setTeams, update, dispose, benches, setVenue, setCourtSize, setNetHeight, courtSize, parts }; // [coliseum]
 }

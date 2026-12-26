@@ -90,6 +90,8 @@ export function createMatch(teams, cfg = {}, seed = Date.now() & 0xffff) {
     events: [],
     winner: -1,
     stats: [newStats(), newStats()],
+    // [career] per-player stat lines by pid (team*7 + roster index); bookkeeping only, the sim never reads them
+    pstats: newPStats(), pmeta: { set: [-1, -1], atk: -1 },
     seed,
   };
   for (let team = 0; team < 2; team++) {
@@ -114,6 +116,9 @@ export function createMatch(teams, cfg = {}, seed = Date.now() & 0xffff) {
 }
 
 function newStats() { return { kills: 0, aces: 0, blocks: 0, errors: 0, digs: 0 }; }
+// [career] per-player stats: kills, aces, blocks, digs, assists, errors for each of the 14 pids
+function newPStats() { return Array.from({ length: 14 }, () => ({ kills: 0, aces: 0, blocks: 0, digs: 0, assists: 0, errors: 0 })); }
+function pstat(state, pid, key) { const s = pid >= 0 && state.pstats?.[pid]; if (s) s[key]++; }
 
 // Which roster index stands in each rotation slot (index 0..5 = slots 1..6). The libero takes the
 // back-row middle's place unless a human has locked onto that middle.
@@ -745,6 +750,18 @@ function point(state, winner, reason, isError = false) {
   else if (reason === 'Kill') state.stats[winner].kills++;
   else if (reason === 'Stuff block') state.stats[winner].blocks++;
   if (isError) state.stats[loser].errors++;
+  // [career] the same events, credited to the player who made them
+  if (state.pstats) {
+    const b = state.ball, pm = state.pmeta || { set: [-1, -1], atk: -1 };
+    if (reason === 'Ace') pstat(state, b.lastId, 'aces');
+    else if (reason === 'Kill') {
+      const k = b.lastKind === 'block' ? pm.atk : b.lastId;
+      pstat(state, k, 'kills');
+      if (pm.set[winner] >= 0 && pm.set[winner] !== k) pstat(state, pm.set[winner], 'assists');
+    } else if (reason === 'Stuff block') pstat(state, b.lastId, 'blocks');
+    if (isError && b.lastTeam === loser) pstat(state, b.lastId, 'errors');
+    pm.set = [-1, -1]; pm.atk = -1;
+  }
   state.rally.lastPointReason = reason;
   state.rally.lastWinner = winner;
   emit(state, { type: 'whistle' });
@@ -995,6 +1012,8 @@ function playTouch(state, p, kind, q, rng, laneWanted) {
     if (lzTo < minLz && q >= (hum ? 0.3 : 0.22)) { const w = toWorld(team, toLocal(team, to.x, to.z).lx, minLz); to.x = w.x; to.z = w.z; }
     emit(state, { type: 'hit', kind, x: b.x, y: b.y, z: b.z, power: 0.3 });
     if (kind === 'dig') state.stats[team].digs++;
+    if (kind === 'dig') pstat(state, p.id, 'digs'); // [career]
+    if (state.pmeta) state.pmeta.set[team] = -1;    // [career] a new possession: no setter yet
     if (isHuman(state, p) || q > 0.92) msg(state, q > 0.9 ? (kind === 'dig' ? 'Great dig!' : 'Perfect pass!') : q > 0.6 ? 'Good pass' : q > 0.3 ? 'Off the net' : 'Shanked', q > 0.6 ? 'good' : 'info');
   } else if (kind === 'set') {
     setAnim(p, 'set');
@@ -1002,6 +1021,7 @@ function playTouch(state, p, kind, q, rng, laneWanted) {
     if (choice) {
       to = choice.to; T = choice.T;
       state.rally.set = { team, hitter: choice.hitter, lane: choice.lane, hitAt: state.t + T, hx: to.x, hy: to.y, hz: to.z, q, jumpAt: choice.jumpAt };
+      if (state.pmeta) state.pmeta.set[team] = p.id; // [career] assist credit if this set becomes a kill
       const h = state.players[choice.hitter];
       if (choice.jumpAt != null) {
         h.plan = { type: 'hit', at: to, hitAt: state.t + T };
@@ -1388,6 +1408,7 @@ function attack(state, p, rng, qContact) {
   p.plan = null; p.hitArmed = 0; p.cool = 0.5;
   state.rally.set = null;
   state.rally.lastAttack = { team, x: b.x, t: state.t };
+  if (state.pmeta) state.pmeta.atk = p.id; // [career] kill credit when the ball goes down off our block (beach)
   assignNext(state, rng);
 }
 

@@ -39,7 +39,8 @@ class Ctx2D {
   measureText(t) { return { width: String(t).length * 10 }; }
 }
 for (const m of ['fillRect', 'clearRect', 'strokeRect', 'beginPath', 'closePath', 'moveTo', 'lineTo', 'arc', 'ellipse',
-  'fill', 'stroke', 'save', 'restore', 'translate', 'rotate', 'scale', 'clip', 'fillText', 'strokeText', 'rect']) {
+  'fill', 'stroke', 'save', 'restore', 'translate', 'rotate', 'scale', 'clip', 'fillText', 'strokeText', 'rect',
+  'bezierCurveTo', 'quadraticCurveTo']) { // [coliseum] the cup emblem uses curves
   Ctx2D.prototype[m] = function () {};
 }
 class StubCanvas {
@@ -250,6 +251,27 @@ await check('createRenderer: 150 frames against a stub WebGL2 context (catches J
     if (f === 100) r.setQuality('low');
     if (f === 120) r.setQuality('high');
   }
+  // [coliseum] the championship venue: cfg.venue switches it on, the 'match' event starts the celebration
+  state.cfg = { venue: 'coliseum' };
+  for (let f = 0; f < 90; f++) {
+    state.phase = f < 30 ? 'rally' : f < 60 ? 'dead' : 'over';
+    state.score = [f % 25, 3]; state.sets = [1, 1];
+    state.events = f === 60 ? [{ type: 'point', team: 0 }, { type: 'match', team: 0 }] : [];
+    r.render(state, { side: f > 75 ? 1 : 0, controlled: [1], marker: null, aim: null, camShake: 0 }, 1 / 60);
+    if (f === 20) r.setQuality('low');
+    if (f === 40) r.setQuality('medium');
+  }
+  assert.equal(r.getVenue(), 'coliseum', 'cfg.venue coliseum');
+  r.celebrate({ team: 1, crane: false });
+  for (let f = 0; f < 30; f++) r.render(state, { side: 0, controlled: [] }, 1 / 60);
+  r.three.scene.traverse((o) => { for (const v of [o.position.x, o.position.y, o.position.z]) assert.ok(Number.isFinite(v), 'coliseum: non-finite ' + o.type); });
+  state.cfg = { beach: true, venue: 'coliseum' };
+  r.render(state, { side: 0, controlled: [] }, 1 / 60);
+  assert.equal(r.getVenue(), 'beach', 'beach wins over cfg.venue');
+  state.cfg = {};
+  r.render(state, { side: 0, controlled: [] }, 1 / 60);
+  assert.equal(r.getVenue(), 'indoor', 'back to indoor');
+  r.setQuality('high');
   const pr = r.project(0, 0, 0);
   assert.ok(Number.isFinite(pr.x) && Number.isFinite(pr.y) && pr.visible, 'project court centre');
   r.render(undefined, undefined, 1 / 60);

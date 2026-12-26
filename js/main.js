@@ -150,7 +150,11 @@ playsUi.show(false);
 const rot = el('div', 'rotate'); rot.innerHTML = '<div class="rot-ph"></div><div>Turn your phone sideways to play</div><small>If it will not turn, switch off rotation lock.<br>Tap to play upright anyway.</small>'; // [mobile] wording
 rot.addEventListener('click', () => { rot.dataset.dismiss = '1'; rot.style.display = 'none'; });
 app.appendChild(rot);
-function checkPortrait() { rot.style.display = (innerHeight > innerWidth * 1.1 && !rot.dataset.dismiss) ? 'flex' : 'none'; }
+function checkPortrait() {
+  let careerMenus = false; // [career] career menus have a portrait layout: no turn hint there
+  try { careerMenus = !game && screenEl?.dataset?.career === '1'; } catch { /* first call runs before the screen state exists */ }
+  rot.style.display = (innerHeight > innerWidth * 1.1 && !rot.dataset.dismiss && !careerMenus) ? 'flex' : 'none';
+}
 checkPortrait();
 
 function toggleFullscreen() {
@@ -219,9 +223,10 @@ function home() {
   const p = el('div', 'screen home');
   const box = el('div', 'homebox');
   box.appendChild(wordmark('wm-title')); // [ui]
-  const b = el('div', 'homebtns');
+  const b = el('div', 'homebtns pair'); // [career] 'pair': Play vs Bots and Career share the top row
   b.append(
     btn('Play vs Bots', 'big primary', () => quickSetup()),
+    btn('Career', 'big career', () => careerMenu()), // [career]
     btn('Online Multiplayer', 'big blue', () => onlineMenu()),
     btn('Team Builder', 'big green', () => teamBuilder(home)),
     btn('How to Play', 'big', () => howTo(home)),
@@ -320,7 +325,7 @@ let camShake = 0;
 function beginGame(g) {
   game = { paused: false, overShown: false, ...g };
   const st = stateOf();
-  try { renderer?.setVenue?.(st.cfg?.beach ? 'beach' : 'indoor'); renderer?.setTeams(st.teams); } catch { /* ignore */ }
+  try { renderer?.setVenue?.(st.cfg?.beach ? 'beach' : st.cfg?.venue === 'coliseum' ? 'coliseum' : 'indoor'); renderer?.setTeams(st.teams); } catch { /* ignore */ } // [career] coliseum venue for the final (indoor if the renderer has none)
   controls.setDirLabels?.(st.cfg?.beach ? { u: 'MIDDLE', d: '', l: 'LEFT', r: 'RIGHT' } : null);
   hud.setTeams(st.teams);
   hud.show(true); controls.show(true);
@@ -328,7 +333,7 @@ function beginGame(g) {
   controls.setLocked(false);
   playsUi.reset(); playsUi.show(!st.cfg?.beach);
   show(null);
-  hud.flash(`${st.teams[0].abbr} vs ${st.teams[1].abbr}`, 'gold', g.kind !== 'local' ? 'Online match' : canFullscreen() ? 'Tap the ⛶ button for full screen' : '', 2); // [mobile]
+  hud.flash(`${st.teams[0].abbr} vs ${st.teams[1].abbr}`, 'gold', g.career?.banner || (g.kind !== 'local' ? 'Online match' : canFullscreen() ? 'Tap the ⛶ button for full screen' : ''), 2); // [mobile] [career] banner
   guardBack(); // [mobile]
   demo = null;
 }
@@ -355,9 +360,10 @@ function openPause() {
     btn('Resume', 'big primary', () => { if (game) game.paused = false; show(null); }),
     btn('How to play', 'big', () => howTo(() => openPause())),
     btn('Settings', 'big', () => settings(() => openPause())),
-    btn(game.kind === 'local' ? 'Quit to menu' : 'Leave match', 'big red', () => home()),
+    game.career ? btn('Leave match', 'big red', () => careerQuit()) // [career] simulate the rest or forfeit
+      : btn(game.kind === 'local' ? 'Quit to menu' : 'Leave match', 'big red', () => home()),
   );
-  if (game.kind === 'local') a.insertBefore(btn('Restart', 'big', () => startLocal()), a.children[1]);
+  if (game.kind === 'local' && !game.career) a.insertBefore(btn('Restart', 'big', () => startLocal()), a.children[1]); // [career] no restarts in career
   body.appendChild(a);
   show(p);
 }
@@ -366,6 +372,7 @@ function showOver() {
   if (!game) return;
   game.overShown = true;
   const st = stateOf();
+  if (game.career) { careerOver(st); return; } // [career] the career screens show the result
   const w = st.winner;
   const mine = w === game.myTeam;
   const { p, body } = panel(mine ? 'You win!' : `${st.teams[w]?.name || 'They'} win`);
@@ -540,7 +547,7 @@ function tick(dt, nowS) {
   playsHud(st, myPid, labels);
   controls.setLabels(labels);
   controls.setLocked(!!(myPid >= 0 && st.humans[myPid]?.lock && game.mode === 'team'));
-  if (st.phase === 'over' && st.phaseT > 2.5 && !game.overShown) showOver();
+  if (st.phase === 'over' && st.phaseT > (game.career && st.cfg?.venue === 'coliseum' ? 6 : 2.5) && !game.overShown) showOver(); // [career] the final lingers for the coliseum celebration
 }
 const stripEdges = (raw) => { const o = {}; for (const [k, r] of Object.entries(raw)) o[k] = r ? { sx: r.sx, sy: r.sy } : r; return o; };
 
@@ -903,5 +910,54 @@ function hostBackToLobby() {
 // guests map their hid to their peer label; the host's own hid is 'host'
 // (myPidOf compares state.humans[pid].hid with game.myHid)
 
+// ---------------------------------------------------------------- [career] career mode
+// The career screens live in js/career/ui/screens.js (loaded on first use). This bridge gives them the
+// shared screen helpers and starts real 3D matches for career fixtures.
+let careerUi = null;
+async function careerMenu() {
+  try {
+    if (!careerUi) {
+      const slow = setTimeout(() => toast('Loading career…', 2), 250);
+      const m = await import('./career/ui/screens.js');
+      clearTimeout(slow);
+      careerUi = m.createCareerUi({
+        ui, show: (n) => { if (n) n.dataset.career = '1'; show(n); checkPortrait(); }, el, btn, seg, row, panel, toast, esc, sfx, unlockAudio, drawJersey, teamOverall,
+        home: () => home(), settings: (back) => settings(back), howTo: (back) => howTo(back),
+        lengths: LENGTHS, diffs: DIFFS, prefs: S, savePrefs: save,
+        playMatch: (opts) => careerPlay(opts), leaveMatch: () => endGame(), resumeMatch: () => careerResume(),
+        hasVenue: (v) => !!renderer?.hasVenue?.(v),
+      });
+    }
+    careerUi.open();
+  } catch (e) {
+    console.error(e);
+    toast('Career mode could not load. Check your connection and try again.', 4);
+  }
+}
+// opts: { teams, cfg, humans, myTeam, mode, banner, onEnd(result), onQuit(partial) }
+function careerPlay({ teams, cfg, humans, myTeam = 0, mode = 'team', banner = '', onEnd, onQuit }) {
+  const s = createSession({ teams, cfg: { autoMove: S.assist, ...cfg }, humans });
+  beginGame({ kind: 'local', s, myHid: humans?.[0]?.hid || 'me', myTeam, mode, career: { onEnd, onQuit, banner } });
+  checkPortrait();
+}
+const careerSnap = (st) => ({
+  winner: st.winner, sets: [...st.sets], score: [...st.score], setScores: (st.setScores || []).map((x) => [...x]),
+  stats: (st.stats || []).map((x) => ({ ...x })), pstats: (st.pstats || []).map((x) => ({ ...x })), setNo: st.setNo, over: st.phase === 'over',
+});
+function careerOver(st) {
+  const c = game.career, r = careerSnap(st);
+  endGame();
+  try { c.onEnd?.(r); } catch (e) { console.error(e); careerMenu(); }
+}
+// Leave from the pause menu: the match stays paused behind the career's choice screen
+// (back to the match = resumeMatch, simulate or forfeit = leaveMatch first).
+function careerQuit() {
+  if (!game?.career) { home(); return; }
+  const c = game.career, r = careerSnap(game.s.state);
+  try { c.onQuit?.(r); } catch (e) { console.error(e); endGame(); careerMenu(); }
+}
+function careerResume() { if (game) { game.paused = false; show(null); } }
+
 // ---------------------------------------------------------------- go
 home();
+setTimeout(() => { import('./career/ui/screens.js').catch(() => { /* loaded again on tap */ }); }, 5000); // [career] warm the career screens in the background
