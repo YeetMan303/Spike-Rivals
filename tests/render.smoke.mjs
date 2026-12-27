@@ -278,6 +278,56 @@ await check('createRenderer: 150 frames against a stub WebGL2 context (catches J
   r.render({ players: [], ball: { visible: false } }, { side: 0, controlled: [] }, 1 / 60);
   console.log(`      ~${Math.round(draws / 152)} draw calls per frame (incl. shadow pass)`);
   r.dispose();
+
+  // [bench] a real bot match over many rotations and libero swaps: the bench furniture never moves,
+  // off-court players end up seated on their own bench, reserves are renderer-only and deterministic.
+  const { createMatch, stepMatch, makeRng } = await import('../js/sim/match.js');
+  const { BENCH } = mods.arena;
+  for (const venue of ['indoor', 'coliseum']) {
+    const rb = mods.renderer.createRenderer(canvas, { quality: 'medium' });
+    const s = createMatch([teams[0], teams[1]], { bestOf: 3, points: 25, ...(venue === 'coliseum' ? { venue } : {}) }, 5);
+    const rng = makeRng(5);
+    const view = { side: 0, controlled: [1], marker: null, aim: null, camShake: 0 };
+    rb.render(s, view, 1 / 60);
+    const benchGroups = [];
+    rb.three.scene.traverse((o) => { if (o.userData && o.userData.backMat) benchGroups.push(o); });
+    assert.equal(benchGroups.length, 2, 'two bench groups');
+    const home = benchGroups.map((g) => g.position.clone());
+    const res = rb.bench.reserves();
+    assert.ok(res.every((n) => n >= 5 && n <= 7), `reserves per team ${res}`);
+    assert.equal(s.players.length, 14, 'sim keeps 7 a side');
+    let swaps = 0, frames = 0, offAt = new Map();
+    const prev = s.players.map((p) => p.onCourt);
+    for (let i = 0; i < 60 * 60 * 9 && s.phase !== 'over'; i++) {
+      stepMatch(s, {}, rng);
+      s.players.forEach((p, k) => { if (p.onCourt !== prev[k]) { swaps++; prev[k] = p.onCourt; if (!p.onCourt) offAt.set(p.id, frames); } });
+      if (i % 3 !== 0 && !s.events.length) continue;
+      rb.render(s, { ...view, side: (i / 3000 | 0) % 2 }, 1 / 20);
+      s.events = [];
+      frames++;
+      benchGroups.forEach((g, k) => assert.ok(g.position.distanceTo(home[k]) < 1e-6, `${venue}: bench ${k} moved to ${g.position.x.toFixed(2)},${g.position.z.toFixed(2)} at step ${i}`));
+      for (const p of s.players) {
+        if (p.onCourt) continue;
+        const w = rb.bench.walker(p.id);
+        assert.ok(w && Number.isFinite(w.x) && Number.isFinite(w.z), 'walker');
+        assert.ok(w.z * (p.team ? -1 : 1) > 0, `${venue}: off-court player ${p.id} left their own half (z ${w.z.toFixed(2)})`);
+        if (frames - offAt.get(p.id) > 120) { // 6 s after going off: seated on the bench
+          assert.ok(Math.abs(w.x - BENCH.x) < 0.2 && !w.path.length, `${venue}: player ${p.id} not seated (${w.x.toFixed(2)}, ${w.z.toFixed(2)})`);
+        }
+      }
+    }
+    assert.ok(swaps >= 4, `${venue}: rotations swapped players on/off (${swaps})`);
+    let seated = 0;
+    rb.three.scene.traverse((o) => { if (o.userData && o.userData.benchSeat !== undefined) { seated++; const wx = o.matrixWorld.elements[12], wz = o.matrixWorld.elements[14]; assert.ok(Math.abs(wx - BENCH.x) < 0.7 && Math.abs(wz) > 1.5 && Math.abs(o.position.x - wx) < 0.05, `${venue}: reserve drawn off the bench at ${wx.toFixed(2)},${wz.toFixed(2)}`); } });
+    assert.equal(seated, res[0] + res[1], 'every reserve is on a bench');
+    rb.dispose();
+  }
+  const { benchFor } = await import('../js/render/bench.js');
+  assert.deepEqual(benchFor(teams[0]).map((p) => p.num), benchFor(teams[0]).map((p) => p.num), 'reserves are deterministic');
+  const nums = new Set(teams[0].roster.map((p) => p.num));
+  assert.ok(benchFor(teams[0]).every((p) => !nums.has(p.num)), 'reserve numbers differ from the roster');
+  const own = benchFor({ ...teams[0], bench: [{ name: 'A. Bench', num: 44, pos: 'S', look: { skin: 1 } }] });
+  assert.equal(own.length, 1); assert.equal(own[0].num, 44, 'team.bench is used when present');
 });
 
 if (failures) {

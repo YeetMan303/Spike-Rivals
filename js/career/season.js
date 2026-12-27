@@ -159,6 +159,11 @@ function teamForMatch(c, team, ids) {
     id: team.id, name: team.name, abbr: team.abbr, division: c.division, tagline: team.tagline || '',
     colors: { ...team.colors }, style: team.style, liberoColor: team.liberoColor, roster,
     careerIds: [...ids], careerTeamId: team.id,
+    // [bench] the rest of the squad, seated on the bench in the 3D match (renderer only, not in the sim)
+    bench: rosterOf(c, team.id).filter((p) => !ids.includes(p.id)).sort((a, b) => ovr(b) - ovr(a)).slice(0, 7).map((p) => { // [bench]
+      let num = p.num; while (nums.has(num)) num = (num % 99) + 1; nums.add(num); // [bench]
+      return { name: shortName(p.name), num, pos: p.pos, look: { ...p.look } }; // [bench]
+    }), // [bench]
   };
 }
 

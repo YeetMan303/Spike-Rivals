@@ -40,9 +40,10 @@ const CSS = `
 .sl-ring{position:absolute;border-radius:50%;border:4px solid var(--cream);transform:translate(-50%,-50%);display:none;box-shadow:0 0 0 2px var(--ink),inset 0 0 0 2px var(--ink)}
 .sl-ring.in{border-color:var(--sun);box-shadow:0 0 0 2px var(--ink),inset 0 0 0 2px var(--ink),0 0 18px var(--sun)}
 .sl-core{position:absolute;width:26px;height:26px;border-radius:50%;border:3px dashed var(--cream);transform:translate(-50%,-50%);display:none;opacity:.85}
-.sl-tag{position:absolute;transform:translate(-50%,calc(-100% - 7px));padding:4px 9px 1px;border-radius:9px;background:var(--ink);opacity:.88;border:2px solid rgba(255,244,224,.85);
-  font:800 11px/1.15 var(--disp);letter-spacing:.2px;color:var(--cream);white-space:nowrap;display:none}
-.sl-tag::after{content:'';position:absolute;left:50%;bottom:-8px;margin-left:-6px;border:6px solid transparent;border-top-color:rgba(255,244,224,.85);border-bottom:0}
+.sl-tag{position:absolute;transform:translate(-50%,calc(-100% - 7px));padding:2px 6px 0;border-radius:7px;background:var(--ink);opacity:.8;border:1.5px solid rgba(255,244,224,.8);
+  font:800 9.5px/1.15 var(--disp);letter-spacing:.2px;color:var(--cream);white-space:nowrap;display:none} /* [nametag] smaller */
+.sl-tag.mini{padding:1px 5px 0;font-size:9px;opacity:.72} /* [nametag] number only during play */
+.sl-tag::after{content:'';position:absolute;left:50%;bottom:-5px;margin-left:-4px;border:4px solid transparent;border-top-color:rgba(255,244,224,.8);border-bottom:0} /* [nametag] */
 .sl-tag b{color:var(--sun)}
 .sl-hint{position:absolute;left:50%;bottom:max(10px,env(safe-area-inset-bottom));transform:translateX(-50%);max-width:44%;text-align:center;
   font-size:12.5px;line-height:1.3;font-weight:700;color:var(--cream);background:rgba(27,16,51,.72);padding:4px 10px;border-radius:10px;box-sizing:border-box}
@@ -151,7 +152,8 @@ export function createHud(root, { onPause, onFullscreen } = {}) {
       ring.classList.toggle('in', Math.abs(r.t) <= 0.06);
     } else { ring.style.display = core.style.display = 'none'; }
     const t = info.tag;
-    if (t) { tag.style.display = 'block'; tag.style.left = `${t.x}px`; tag.style.top = `${t.y - 20}px`; if (tag.dataset.k !== t.html) { tag.innerHTML = t.html; tag.dataset.k = t.html; } } // [chars] lifted 20px so the 3D "you" chevron above the head stays visible
+    if (t) { tag.classList.toggle('mini', !!t.mini); tag.style.display = 'block'; // [nametag]
+      tag.style.left = `${t.x}px`; tag.style.top = `${t.y - 20}px`; if (tag.dataset.k !== t.html) { tag.innerHTML = t.html; tag.dataset.k = t.html; } } // [chars] lifted 20px so the 3D "you" chevron above the head stays visible
     else tag.style.display = 'none';
     if (hint.textContent !== (info.hint || '')) hint.textContent = info.hint || '';
     if (net.textContent !== (info.net || '')) net.textContent = info.net || '';

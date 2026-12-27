@@ -40,6 +40,17 @@ const CSS = `
 .sl-lock{right:76px;bottom:112px;width:58px;height:58px;font-size:12px;background:var(--night2)}
 .sl-lock.on{background:var(--sun);box-shadow:inset 0 5px 0 rgba(255,244,224,.4),0 6px 0 var(--ink),0 0 0 3px var(--cream)}
 .sl-hidden{display:none!important}
+/* [dump] JUMP doubles as DUMP / TIP for the setter; greyed with the reason when a dump isn't allowed */
+.sl-btn.dim{filter:grayscale(.85) brightness(.75);font-size:12px;line-height:1.05;text-align:center;white-space:pre-line}
+.sl-jump.sb{background:var(--sun);color:var(--ink);text-shadow:none}
+/* [jumpserve] serve type chip: two halves, the picked one in sun yellow; tap anywhere on it to switch */
+.sl-svt{position:absolute;right:120px;bottom:22px;width:112px;height:52px;pointer-events:auto;touch-action:none;display:flex;
+  border:4px solid var(--ink);border-radius:16px;overflow:hidden;background:var(--night2);box-shadow:0 5px 0 var(--ink);
+  font:800 14px/1 var(--disp);letter-spacing:.3px;transition:transform .05s,box-shadow .05s}
+.sl-svt.down{transform:translateY(5px);box-shadow:0 0 0 var(--ink)}
+.sl-svt span{flex:1;display:flex;align-items:center;justify-content:center;padding-top:3px;color:rgba(255,244,224,.72)}
+.sl-svt span+span{border-left:3px solid var(--ink)}
+.sl-svt span.on{background:var(--sun);color:var(--ink)}
 @media (orientation:landscape) and (max-width:700px), (max-height:330px){
   .sl-btns{transform:scale(.82);transform-origin:right bottom}
 }
@@ -67,12 +78,13 @@ export function createControls(root, { onPause } = {}) {
       <div class="sl-btn sl-dive sl-hidden" data-b="dive">DIVE</div>
       <div class="sl-btn sl-sw" data-b="switch">SWITCH</div>
       <div class="sl-btn sl-lock" data-b="lock">LOCK</div>
+      <div class="sl-svt sl-hidden" data-b="svt"><span data-t="float">FLOAT</span><span data-t="jump">JUMP</span></div>
     </div>`;
   root.appendChild(el);
   const zone = el.querySelector('.sl-stickzone'), stick = el.querySelector('.sl-stick'), knob = el.querySelector('.sl-knob');
   const dirs = el.querySelector('.sl-dirs');
-  const btn = {}; el.querySelectorAll('.sl-btn').forEach((b) => (btn[b.dataset.b] = b));
-  const edges = { action: false, jump: false, dive: false, switch: false, lock: false, pause: false };
+  const btn = {}; el.querySelectorAll('.sl-btn, .sl-svt').forEach((b) => (btn[b.dataset.b] = b)); // [jumpserve] .sl-svt
+  const edges = { action: false, jump: false, dive: false, switch: false, lock: false, pause: false, svt: false }; // [jumpserve] svt
   let diveStick = null;
   const held = { action: false, jump: false };
   let actionStick = null;
@@ -128,6 +140,7 @@ export function createControls(root, { onPause } = {}) {
     else if (k === 'f') { edges.dive = true; diveStick = readStick(); }
     else if (k === 'q' || k === 'tab') { edges.switch = true; e.preventDefault(); }
     else if (k === 'l') edges.lock = true;
+    else if (k === 'v') edges.svt = true; // [jumpserve] switch Float / Jump serve
     else if (k === 'escape' || k === 'p') { edges.pause = true; onPause?.(); }
   };
   const ku = (e) => keys.delete(e.key.toLowerCase());
@@ -157,7 +170,7 @@ export function createControls(root, { onPause } = {}) {
       out.diveSy = diveStick.sy;
       diveStick = null;
     }
-    edges.action = edges.jump = edges.dive = edges.switch = edges.lock = edges.pause = false;
+    edges.action = edges.jump = edges.dive = edges.switch = edges.lock = edges.pause = edges.svt = false; // [jumpserve] svt
     return out;
   }
 
@@ -165,12 +178,16 @@ export function createControls(root, { onPause } = {}) {
     el, poll,
     setTeamMode(on) { btn.switch.classList.toggle('sl-hidden', !on); btn.lock.classList.toggle('sl-hidden', !on); },
     setLocked(on) { btn.lock.classList.toggle('on', !!on); btn.lock.textContent = on ? 'LOCKED' : 'LOCK'; },
-    setLabels({ action, jump, actionHot, setDirs, autoJump, aimDirs, canDive }) {
+    setLabels({ action, jump, actionHot, setDirs, autoJump, aimDirs, canDive, jumpHot, jumpDim, jumpSb, serveChip, serving }) {
       btn.dive.classList.toggle('sl-hidden', !canDive);
+      // [jumpserve] serving before the toss: the Float / Jump chip takes the JUMP button's place
+      btn.svt.classList.toggle('sl-hidden', !serveChip);
+      if (serveChip) for (const sp of btn.svt.children) sp.classList.toggle('on', sp.dataset.t === serveChip);
       if (action && btn.action.textContent !== action) btn.action.textContent = action;
       if (jump && btn.jump.textContent !== jump) btn.jump.textContent = jump;
       btn.action.classList.toggle('hot', !!actionHot);
-      btn.jump.classList.toggle('sl-hidden', !!autoJump);
+      btn.jump.classList.toggle('hot', !!jumpHot); btn.jump.classList.toggle('dim', !!jumpDim); btn.jump.classList.toggle('sb', !!jumpSb && !jumpDim); // [dump]
+      btn.jump.classList.toggle('sl-hidden', !!autoJump || !!serveChip || !!serving); // [jumpserve] serveChip, serving
       dirs.classList.toggle('show', !!setDirs || !!aimDirs);
       if (aimDirs) this.setDirNames({ u: 'DEEP', d: 'TIP', l: 'LEFT', r: 'RIGHT' });
     },

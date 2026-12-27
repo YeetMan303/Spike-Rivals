@@ -69,18 +69,24 @@ function credit(lines, id, k, n = 1) {
 function rally(c, X, Y, lines, ts) {
   const sk = SERVE_ORDER[X.rot % 6];
   const sv = X.s[sk].serve + X.edge + (X.ice && X.s[sk].trait.includes('icevein') ? 0.4 : 0);
-  const pErr = clamp(0.115 - (sv - 5) * 0.012 * K, 0.035, 0.17);
+  let pErr = clamp(0.115 - (sv - 5) * 0.012 * K, 0.035, 0.17);
+  let pAce = clamp(0.055 + (sv - Y.recv) * 0.018 * K, 0.01, 0.16);
+  // [jumpserve] good servers and jumpers often go for a jump topspin serve: more aces, more errors, a worse pass
+  const srv = X.s[sk];
+  const jump = rnd(c) < clamp(0.3 + (srv.serve - 6) * 0.12 + (srv.jump - 6) * 0.04, 0.02, 0.8);
+  if (jump) { pErr = clamp(pErr * 1.6 + 0.015, 0.05, 0.3); pAce = clamp(pAce * 1.8 + 0.012 + Math.max(0, sv - 6) * 0.006, 0.02, 0.26); }
   let x = rnd(c);
   if (x < pErr) { credit(lines, X.ids[sk], 'errors'); ts[X.side].errors++; return 1; }
-  const pAce = clamp(0.055 + (sv - Y.recv) * 0.018 * K, 0.01, 0.16);
   if (x < pErr + pAce) { credit(lines, X.ids[sk], 'aces'); ts[X.side].aces++; return 0; }
-  let q = clamp(0.55 + (Y.recv - sv) * 0.07 * K + noise(c, 0.12), 0.1, 0.95);
+  let q = clamp(0.55 + (Y.recv - sv) * 0.07 * K + noise(c, 0.12) - (jump ? 0.05 : 0), 0.1, 0.95); // [jumpserve] jump: -0.05
   let att = Y, def = X;
   for (let i = 0; i < 14; i++) {
     const sq = clamp(0.55 * q + 0.45 * (0.6 + (att.set / 10 - 0.6) * K) + att.general, 0.05, 1);
-    const ak = pickAttacker(c, att, sq);
+    // [dump] a front-row setter (rotations 4-6) with a good attack sometimes dumps or swings on two: a surprise, credited as their kill
+    const sb = att.rot % 6 >= 3 && sq > 0.55 && att.s.S.attack >= 4.5 && rnd(c) < clamp(0.05 + (att.s.S.attack - 5) * 0.02, 0.02, 0.12);
+    const ak = sb ? 'S' : pickAttacker(c, att, sq);
     const ar = att.s[ak];
-    const a = 0.65 * ar.attack + 0.35 * ar.jump + (sq - 0.6) * 4 * K + att.edge;
+    const a = 0.65 * ar.attack + 0.35 * ar.jump + (sq - 0.6) * 4 * K + att.edge + (sb ? 1.2 : 0);
     const b = def.block;
     let pKill = clamp(0.37 + 0.045 * K * (a - b) + 0.15 * (sq - 0.6), 0.12, 0.74) * (1 - (def.dig - 6) * 0.03 * K);
     const pStuff = clamp(0.075 + 0.022 * K * (b - a), 0.02, 0.2);

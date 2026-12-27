@@ -4,6 +4,7 @@ import {
   G, DT, BALL_R, COURT, ROLES, BACK_SLOTS, FRONT_SLOTS, clamp, lerp, sideSign, hyp, toWorld, toLocal,
   makeRng, solveLaunch, ballAt, timeToHeightDown, netCrossing, apexHeight, predictLanding, inCourt,
   skill, standReach, jumpHeight, runSpeed, setCourt,
+  gOf, // [jumpserve]
 } from './core.js';
 
 // ---------------------------------------------------------------- config
@@ -117,7 +118,7 @@ export function createMatch(teams, cfg = {}, seed = Date.now() & 0xffff) {
 
 function newStats() { return { kills: 0, aces: 0, blocks: 0, errors: 0, digs: 0 }; }
 // [career] per-player stats: kills, aces, blocks, digs, assists, errors for each of the 14 pids
-function newPStats() { return Array.from({ length: 14 }, () => ({ kills: 0, aces: 0, blocks: 0, digs: 0, assists: 0, errors: 0 })); }
+function newPStats() { return Array.from({ length: 14 }, () => ({ kills: 0, aces: 0, blocks: 0, digs: 0, assists: 0, errors: 0, dumps: 0 })); } // [dump] dumps = setter tips
 function pstat(state, pid, key) { const s = pid >= 0 && state.pstats?.[pid]; if (s) s[key]++; }
 
 // Which roster index stands in each rotation slot (index 0..5 = slots 1..6). The libero takes the
@@ -164,10 +165,13 @@ function enterPre(state, first = false) {
   const st = state.serving;
   const server = state.players[st * 7 + lineup(state, st)[0]];
   state.serverId = server.id;
+  state.rally.svBot = botServeType(state, server); // [jumpserve] a bot server decides now, so a jump server sets up deeper
+  state.rally.ffAt = 0; // [jumpserve]
+  for (const q of state.players) { q.jsv = null; q.svZ = null; } // [jumpserve]
   // A side-out can promote someone who finished the rally at the net.
   Object.assign(server, serveSpot(state, st), { vx: 0, vz: 0, speed: 0, cool: 0 });
   const b = state.ball;
-  Object.assign(b, { vx: 0, vy: 0, vz: 0, heldBy: server.id, touchTeam: -1, touches: 0, lastId: -1, lastTeam: -1, lastKind: '', served: false, bounces: 0, visible: true, spin: 0 });
+  Object.assign(b, { vx: 0, vy: 0, vz: 0, heldBy: server.id, touchTeam: -1, touches: 0, lastId: -1, lastTeam: -1, lastKind: '', served: false, bounces: 0, visible: true, spin: 0, ts: 0 }); // [jumpserve] ts
   state.rally.next = null; state.rally.set = null;
   for (const p of state.players) { p.plan = null; p.pend = null; p.dive = null; p.hitArmed = 0; p.air = false; p.y = 0; p.vy = 0; }
   if (first) {
@@ -176,8 +180,9 @@ function enterPre(state, first = false) {
 }
 
 function serveSpot(state, team) {
-  if (state.cfg.beach) return toWorld(team, 1.4, COURT.halfL + 0.9);
-  const w = toWorld(team, 2.2, 10.2);
+  const deep = state.players[state.serverId]?.team === team && serveTypeOf(state) === 'jump' ? JS.deep : 0; // [jumpserve]
+  if (state.cfg.beach) return toWorld(team, 1.4, COURT.halfL + 0.9 + deep);
+  const w = toWorld(team, 2.2, 10.2 + deep);
   return w;
 }
 
@@ -188,7 +193,9 @@ function positionServer(state, p) {
   const limit = COURT.halfW - 0.35;
   p.x = clamp(p.x, -limit, limit);
   if (Math.abs(p.x) >= limit && p.vx * p.x > 0) p.vx = 0;
-  p.z = spot.z;
+  // [jumpserve] switching Float/Jump walks the server between the two depths instead of jumping there
+  p.svZ = p.svZ == null || Math.abs(spot.z - p.svZ) > 2.6 ? spot.z : p.svZ + clamp(spot.z - p.svZ, -0.07, 0.07);
+  p.z = p.svZ;
   p.vz = 0;
 }
 
@@ -228,7 +235,9 @@ function baseDefense(p) {
   return [3.1, 6.6];
 }
 
-function serveToss(state, p) {
+function serveToss(state, p, rng = Math.random, type) {
+  state.rally.svJump = false; state.rally.svH = FLOAT_H; state.rally.serveHeat = 0; // [jumpserve]
+  if ((type || serveTypeOf(state, p.id)) === 'jump') return jumpToss(state, p, rng); // [jumpserve]
   positionServer(state, p);
   p.vx = 0;
   const b = state.ball;
@@ -263,12 +272,14 @@ export function stepMatch(state, inputs = {}, rng = Math.random, dt = DT) {
       break;
     case 'serve': {
       const p = state.players[state.serverId];
-      if (!isHuman(state, p) && state.phaseT > 0.9 + rng() * 0.8) serveToss(state, p);
-      else if (isHuman(state, p) && state.phaseT > 12) { serveToss(state, p); p.pend = { kind: 'serve', q: 0.45, auto: true }; }
+      if (!isHuman(state, p) && state.phaseT > 0.9 + rng() * 0.8) serveToss(state, p, rng); // [jumpserve] rng
+      else if (isHuman(state, p) && state.phaseT > 12) { serveToss(state, p, rng, 'float'); p.pend = { kind: 'serve', q: 0.45, auto: true }; } // [jumpserve] the auto serve is a float
       break;
     }
     case 'toss': stepToss(state, rng, dt); break;
-    case 'rally': break;
+    case 'rally':
+      if (state.rally.ffAt && state.t >= state.rally.ffAt) { state.rally.ffAt = 0; msg(state, 'Foot fault!', 'bad'); fault(state, state.players[state.serverId].team, 'Foot fault', rng); } // [jumpserve]
+      break;
     case 'dead':
       if (state.phaseT > 2.2) afterPoint(state);
       break;
@@ -286,6 +297,7 @@ export function stepMatch(state, inputs = {}, rng = Math.random, dt = DT) {
     b.x = h.x; b.y = 1.15; b.z = h.z;
   }
 
+  stepSecondBall(state, rng); // [dump]
   aiThink(state, rng);
   movePlayers(state, inputs, dt);
 
@@ -300,8 +312,11 @@ function handleHumanInput(state, p, inp, rng) {
   p.stick = { mx: inp.mx || 0, mz: inp.mz || 0 };
   p.aimLx = clamp(inp.sx || 0, -1, 1); p.aimLz = clamp(inp.sy || 0, -1, 1);
   if (inp.play || inp.call) humanCalls(state, p, inp);
+  // [jumpserve] the Float / Jump choice (absolute, sent every frame); it can't change once the ball is tossed
+  if ((inp.svt === 'jump' || inp.svt === 'float') && !(state.phase === 'toss' && p.id === state.serverId)) (state.svPick ??= {})[p.id] = inp.svt;
   const b = state.ball;
   if (p.dive) return;
+  if (sbInput(state, p, inp, rng)) return; // [dump]
   if (inp.dive && canDive(state, p)) {
     startDive(state, p, inp);
     return;
@@ -339,10 +354,16 @@ function handleHumanInput(state, p, inp, rng) {
   if (p.cool > 0) return;
   // Serve
   if (p.id === state.serverId) {
-    if (state.phase === 'serve') { serveToss(state, p); return; }
+    if (state.phase === 'serve') { serveToss(state, p, rng); return; } // [jumpserve] rng
     if (state.phase === 'toss') {
-      const tc = timeToHeightDown(b, 3.0);
+      const tc = timeToHeightDown(b, serveContactH(state)); // [jumpserve] contact height of this serve
       const err = inp.err ?? (tc === null ? 1 : -tc);
+      if (p.jsv) { // [jumpserve] the first press counts; a mistimed swing still swings
+        if (p.pend) return;
+        if (err < -JS.reject) { p.cool = 0.25; msg(state, 'Too early', 'bad'); return; }
+        p.pend = { kind: 'serve', q: jsTimingQ(err), err, sx: inp.actionSx ?? p.aimLx, sy: inp.actionSy ?? p.aimLz };
+        return;
+      }
       p.pend = { kind: 'serve', q: timingQ(err), err, sx: inp.actionSx ?? p.aimLx, sy: inp.actionSy ?? p.aimLz };
       if (Math.abs(err) > TIMING_W * 1.6) { p.pend = null; p.cool = 0.25; msg(state, err < 0 ? 'Too early' : 'Too late', 'bad'); }
       return;
@@ -373,7 +394,7 @@ function handleHumanInput(state, p, inp, rng) {
 
 function rewindTouch(state, p, rng, h) {
   const b = state.ball, L = b.launch;
-  const lb = { x: L.x, y: L.y, z: L.z, vx: L.vx, vy: L.vy, vz: L.vz };
+  const lb = { x: L.x, y: L.y, z: L.z, vx: L.vx, vy: L.vy, vz: L.vz, ts: L.ts || 0 }; // [jumpserve] ts
   const tl = timeToHeightDown(lb, h);
   if (tl === null || tl < 0) return false;
   const ago = state.t - (L.t + tl);
@@ -381,7 +402,7 @@ function rewindTouch(state, p, rng, h) {
   const cp = ballAt(lb, tl);
   if (toLocal(p.team, cp.x, cp.z).lz < -0.1) return false;
   if (hyp(cp.x - p.x, cp.z - p.z) > reachRadius(p, p.pend.kind) + 1.35) return false;
-  b.x = cp.x; b.y = h; b.z = cp.z; b.vx = L.vx; b.vz = L.vz; b.vy = L.vy - G * tl;
+  b.x = cp.x; b.y = h; b.z = cp.z; b.vx = L.vx; b.vz = L.vz; b.vy = L.vy - gOf(lb) * tl; // [jumpserve] gOf
   state.rally.holdUntil = 0;
   return tryHumanContact(state, p, rng, true, null);
 }
@@ -424,6 +445,7 @@ function laneFromStick(state, p) {
 // ---------------------------------------------------------------- toss and serve
 function stepToss(state, rng, dt) {
   const b = state.ball, p = state.players[state.serverId];
+  if (p.jsv) return stepJumpToss(state, p, rng); // [jumpserve]
   // server jumps into the toss
   if (p.plan?.type === 'serveJump' && state.t >= p.plan.jumpAt && !p.air) {
     startJump(state, p, 0.75); setAnim(p, 'jump'); p.plan = null; p.cool = 0;
@@ -445,12 +467,14 @@ function stepToss(state, rng, dt) {
 function retoss(state, p) {
   msg(state, 'Missed the toss, serve again', 'info');
   Object.assign(p, { air: false, vy: 0, y: 0, vx: 0 });
+  if (p.jsv) { p.jsv = null; p.svZ = null; p.z = serveSpot(state, p.team).z; } // [jumpserve] back behind the line after a jump toss
   positionServer(state, p);
   setAnim(p, 'ready');
   state.phase = 'serve'; state.phaseT = 0; state.ball.heldBy = p.id; p.pend = null; p.plan = null;
 }
 
-function doServe(state, p, rng, q, human) {
+function doServe(state, p, rng, q, human, jerr) {
+  if (p.jsv) return doJumpServe(state, p, rng, q, human, jerr ?? p.pend?.err ?? 0); // [jumpserve]
   const b = state.ball, opp = 1 - p.team;
   let lx, lz;
   if (human) {
@@ -479,6 +503,7 @@ function doServe(state, p, rng, q, human) {
     T += 0.06; v = solveLaunch(from, { x: tgt.x, y: BALL_R, z: tgt.z }, T);
   }
   Object.assign(b, v);
+  b.ts = 0; state.rally.serveHeat = 0; // [jumpserve] a float has no topspin
   b.spin = power > 0.6 ? 25 : 2;
   setAnim(p, 'serve');
   p.pend = null; p.plan = null;
@@ -489,6 +514,202 @@ function doServe(state, p, rng, q, human) {
   emit(state, { type: 'hit', kind: 'serve', x: b.x, y: b.y, z: b.z, power });
   if (human) emit(state, { type: 'timing', pid: p.id, q, label: q > 0.92 ? 'PERFECT' : q > 0.6 ? 'GOOD' : 'OK' });
   assignNext(state, rng);
+  footFault(state, p, rng); // [jumpserve]
+}
+
+// ---------------------------------------------------------------- [jumpserve] jump topspin serve
+// The server sets up deeper, tosses high in front, takes 2-3 approach steps, takes off from behind the
+// end line (the foot fault is judged at take-off, so landing inside the court is legal) and hits the
+// ball at the top of the jump with topspin: faster, it dips (ball.ts, see core.js) and is harder to pass.
+// The contact window is tighter than a float's; a mistimed swing goes into the net, long, or floats.
+const JS = {
+  scale: 0.95,      // share of the full jump
+  deep: 1.8,        // metres further back than the float serve spot
+  tossVy: 8.0,      // toss speed up (apex about 4.9 m)
+  broad: 3.0,       // forward speed of the broad jump at take-off (m/s; air drag slows it)
+  hand: 0.25,       // contact point in front of the body
+  perfect: 0.03,    // |timing error| (s) for a perfect hit (float: 0.04)
+  window: 0.13,     // quality falls to nothing this far past perfect (float: 0.2)
+  reject: 0.3,      // a press this early is ignored (press again)
+  bad: 0.5,         // below this quality the swing is mistimed
+  pass: 0.22,       // how much a hot serve costs a bot passer (scaled by their pass rating)
+  passHuman: 0.34,  // and a human passer (who also has to time the faster ball)
+  ace: 0.24,        // chance scale that a hot serve fools a bot passer outright
+};
+const FLOAT_H = 3.0;  // contact height of the float serve
+const endLineLz = () => (COURT.beach ? COURT.halfL : 9); // team-local (logical) end line
+
+// 'jump' or 'float' for the server (or pid): a human's pick, else the bot's choice for this point.
+export function serveTypeOf(state, pid = state.serverId) {
+  const p = state.players[pid];
+  if (!p) return 'float';
+  if (isHuman(state, p)) return state.svPick?.[pid] === 'jump' ? 'jump' : 'float';
+  return pid === state.serverId && state.rally.svBot === 'jump' ? 'jump' : 'float';
+}
+export const serveContactH = (state) => (state.rally.svJump ? state.rally.svH || FLOAT_H : FLOAT_H);
+
+// Bots: strong servers and jumpers go up more often; fewer when an error would cost the set.
+export function jumpServeChance(state, p) {
+  const r = p.r;
+  let c = 0.3 + (r.serve - 6) * 0.12 + (r.jump - 6) * 0.04;
+  const me = p.team, them = 1 - me, sc = state.score;
+  const target = isDecider(state) ? state.cfg.lastPoints : state.cfg.points;
+  const lead = sc[me] - sc[them];
+  if (sc[them] >= target - 1 && lead <= 0) c *= 0.35;                          // set point against them
+  else if (Math.min(sc[0], sc[1]) >= target - 4 && Math.abs(lead) <= 1) c *= 0.75; // tight finish
+  else if (lead >= 4) c *= 1.2;                                                // comfortable lead
+  if (state.rally.svErrTeam === me) c *= 0.6;                                  // the last serve was missed
+  c *= { easy: 0.6, normal: 1, pro: 1.1 }[state.cfg.difficulty] ?? 1;
+  return clamp(c, 0.02, 0.85);
+}
+function botServeType(state, p) {
+  // deterministic per point (seeded), so seeded matches replay exactly
+  const k = (state.seed | 0) * 31 + state.setNo * 977 + state.score[0] * 61 + state.score[1] * 7919 + p.id * 13;
+  return makeRng(k >>> 0)() < jumpServeChance(state, p) ? 'jump' : 'float';
+}
+function jsTimingQ(err) {
+  const e = Math.abs(err);
+  if (e <= JS.perfect) return 1;
+  return clamp(1 - (e - JS.perfect) / JS.window, 0.02, 1);
+}
+function gauss(rng) { return Math.sqrt(-2 * Math.log(Math.max(1e-9, rng()))) * Math.cos(2 * Math.PI * rng()); }
+
+function jumpToss(state, p, rng) {
+  const b = state.ball, s = sideSign(p.team);
+  positionServer(state, p);
+  p.vx = 0;
+  const ss = skill(p.r.serve);
+  const H = p.reach + p.jumpMax * JS.scale + 0.12;            // hand height at the top of the jump
+  const tPeak = Math.sqrt(2 * p.jumpMax * JS.scale / G);
+  b.heldBy = null; b.ts = 0;
+  const rel = { x: p.x + 0.15 * s, z: p.z - s * 0.35 };        // released in front of the body
+  b.x = rel.x; b.y = 1.6; b.z = rel.z;
+  const vy = JS.tossVy;
+  const tc = (vy + Math.sqrt(vy * vy - 2 * G * (H - 1.6))) / G; // toss reaches the hand on the way down
+  // the toss lands its contact point about over the end line, give or take the server's toss error
+  const spread = 0.5 * (1.1 - ss);
+  const loc = toLocal(p.team, p.x, p.z);
+  const C = toWorld(p.team, clamp(loc.lx + (rng() - 0.5) * spread, -COURT.halfW + 0.3, COURT.halfW - 0.3),
+    endLineLz() + 0.15 + (rng() - 0.5) * 2 * spread);
+  b.vx = (C.x - b.x) / tc; b.vz = (C.z - b.z) / tc; b.vy = vy;
+  // take-off spot: behind the contact point by the broad jump's drift up to the peak (with the air drag in movePlayers)
+  const drift = JS.broad * DT * (1 - 0.985 ** (tPeak / DT)) / (1 - 0.985);
+  let take = { x: C.x - 0.18 * s, z: C.z + s * (drift + JS.hand) };
+  const minLz = endLineLz() + 0.06;
+  const human = isHuman(state, p);
+  if (!human && rng() < 0.015 * (1.15 - ss) / (DIFF[state.cfg.difficulty] || 1)) {
+    take = toWorld(p.team, toLocal(p.team, take.x, take.z).lx, endLineLz() - 0.2); // a sloppy approach: over the line
+  } else if (toLocal(p.team, take.x, take.z).lz < minLz) {
+    take = toWorld(p.team, toLocal(p.team, take.x, take.z).lx, minLz);            // stop at the line and reach for it
+  }
+  p.jsv = { t0: state.t + 0.32, takeAt: state.t + tc - tPeak, sx: p.x, sz: p.z, take, H, jumped: false };
+  state.rally.svJump = true; state.rally.svH = H;
+  state.phase = 'toss'; state.phaseT = 0;
+  setAnim(p, 'toss');
+  p.plan = null; p.pend = null;
+}
+
+// Approach steps toward the take-off spot (accelerating), then the broad jump. Runs during 'toss'.
+function jsApproach(state, p, dt) {
+  const j = p.jsv, s = sideSign(p.team);
+  p.face = Math.atan2(0, s);
+  if (j.jumped || state.t < j.t0) { p.vx = 0; p.vz = 0; p.speed = 0; if (j.jumped && p.anim !== 'ready') setAnim(p, 'ready'); return; }
+  const dur = Math.max(0.15, j.takeAt - j.t0);
+  const u = clamp((state.t - j.t0) / dur, 0, 1);
+  const e = 0.5 * u + 0.5 * u * u;
+  p.vx = (j.take.x - j.sx) * (0.5 + u) / dur; p.vz = (j.take.z - j.sz) * (0.5 + u) / dur;
+  p.x = lerp(j.sx, j.take.x, e); p.z = lerp(j.sz, j.take.z, e);
+  p.speed = hyp(p.vx, p.vz);
+  if (state.t >= j.takeAt - 0.46 && p.anim !== 'approach') setAnim(p, 'approach');
+  else if (p.anim === 'toss' && p.animT > 0.45 && state.t < j.takeAt - 0.46) setAnim(p, 'run');
+  if (state.t >= j.takeAt - DT / 2) {
+    p.x = j.take.x; p.z = j.take.z;
+    startJump(state, p, JS.scale);
+    setAnim(p, 'jump');
+    p.vx = 0; p.vz = -s * JS.broad;
+    p.cool = 0;
+    j.jumped = true;
+  }
+}
+function stepJumpToss(state, p, rng) {
+  const b = state.ball, j = p.jsv;
+  const desc = b.vy < 0;
+  // start the arm swing so the hand meets the ball (the swing's contact is ~0.13 s into the pose)
+  const tH = timeToHeightDown(b, j.H);
+  if (p.air && desc && tH !== null && tH < 0.13 && p.anim !== 'serve') setAnim(p, 'serve');
+  if (isHuman(state, p)) {
+    if (p.pend?.kind === 'serve' && desc && b.y <= j.H + 0.05) { doServe(state, p, rng, p.pend.q, true, p.pend.err); return; }
+    if (desc && b.y < (state.humans[p.id]?.remote ? 0.5 : j.H - 1.1)) { retoss(state, p); return; }
+  } else if (desc && b.y <= j.H) {
+    // a bot's swing: a timing error like a human's press, tighter for good servers
+    const sd = (0.045 + 0.13 * (1 - skill(p.r.serve))) / (DIFF[state.cfg.difficulty] || 1) * (state.cfg.beach ? 1.15 : 1); // sand: a less sure take-off
+    const err = gauss(rng) * sd;
+    doServe(state, p, rng, jsTimingQ(err), false, err);
+  }
+}
+
+function doJumpServe(state, p, rng, q, human, err) {
+  const b = state.ball, opp = 1 - p.team, s = sideSign(p.team);
+  const ss = skill(p.r.serve), sj = skill(p.r.jump);
+  let lx, lz;
+  if (human) [lx, lz] = serveAim(state.cfg.beach, p.pend?.sx ?? p.aimLx, p.pend?.sy ?? p.aimLz);
+  else {
+    const zones = [[-3, 7.5], [0, 8], [3, 7.5], [-3, 5], [3, 5], [0, 6], [-2, 8.3], [2, 8.3]];
+    const z = zones[Math.floor(rng() * zones.length)]; lx = z[0]; lz = z[1];
+    if (state.cfg.beach) { lx *= 0.86; lz *= 0.86; }
+  }
+  // a mistimed swing: late = hit down into the net, early = under the ball and long; or it just floats
+  let mode = 'hit';
+  if (q < JS.bad) mode = err > 0 ? (rng() < 0.7 ? 'net' : 'float') : (rng() < 0.65 ? 'long' : 'float');
+  // sand: a softer take-off and two passers who see it coming, so the jump serve bites a little less
+  const heat = mode === 'hit' ? clamp(q, 0, 1) * (0.35 + 0.65 * ss) * (0.8 + 0.2 * sj) * (state.cfg.beach ? 0.6 : 1) : 0;
+  const spread = mode === 'float' ? 1.6 : (1 - q) * 2.2 + (1 - ss) * 1.6;
+  const a = rng() * Math.PI * 2;
+  lx += Math.cos(a) * spread * rng(); lz += Math.sin(a) * spread * rng() * 1.2;
+  if (mode === 'long') lz = endLineLz() + 0.6 + rng() * 2.4;
+  const tgt = toWorld(opp, -lx, lz);
+  const from = { x: b.x, y: b.y, z: b.z };
+  const ts = mode === 'float' ? 0.5 : mode === 'hit' ? 3 + 7 * heat : 4;
+  const g = G + ts;
+  const dist = hyp(tgt.x - from.x, tgt.z - from.z);
+  let T = clamp(dist / ((mode === 'float' ? 11 + 3 * q : 15.5 + 8 * heat) * (state.cfg.beach ? 0.82 : 1)), 0.6, 1.7);
+  let v;
+  if (mode === 'net') {
+    const f = Math.abs(from.z) / (Math.abs(from.z) + Math.abs(tgt.z));
+    const np = { x: from.x + (tgt.x - from.x) * f, y: COURT.netH - 0.15 - rng() * 0.7, z: -s * 0.05 };
+    v = solveLaunch(from, np, T * f, g);
+  } else {
+    v = solveLaunch(from, { x: tgt.x, y: BALL_R, z: tgt.z }, T, g);
+    for (let i = 0; i < 14; i++) {
+      const nc = netCrossing(from, { ...v, ts });
+      if (!nc || nc.y > COURT.netH + 0.22) break; // skims the tape (the step integration sits a few cm lower)
+      T += 0.05; v = solveLaunch(from, { x: tgt.x, y: BALL_R, z: tgt.z }, T, g);
+    }
+  }
+  Object.assign(b, v);
+  b.ts = ts;
+  b.spin = mode === 'float' ? 2 : 30 + 20 * heat;
+  setAnim(p, 'serve');
+  p.pend = null; p.plan = null; p.jsv = null;
+  state.phase = 'rally'; state.phaseT = 0; state.rally.n = 0;
+  b.served = true; b.touchTeam = p.team; b.touches = 0; b.lastId = p.id; b.lastTeam = p.team; b.lastKind = 'serve';
+  state.rally.serveQ = mode === 'hit' ? q : 0.25;
+  state.rally.serveHeat = heat;
+  state.rally.holdUntil = 0;
+  const power = mode === 'hit' ? 0.7 + 0.3 * heat : 0.45;
+  emit(state, { type: 'hit', kind: 'serve', jump: 1, x: b.x, y: b.y, z: b.z, power });
+  if (human) emit(state, { type: 'timing', pid: p.id, q, label: mode !== 'hit' ? (err < 0 ? 'EARLY' : 'LATE') : q > 0.92 ? 'PERFECT' : q > 0.6 ? 'GOOD' : 'OK' });
+  if (human && mode === 'float') msg(state, 'Mistimed: it floats', 'bad');
+  assignNext(state, rng);
+  footFault(state, p, rng);
+}
+
+// Foot fault: the server's feet must be behind the end line when they take off (or stand, for a
+// standing serve). Landing inside the court after the hit is legal.
+function footFault(state, p, rng) {
+  if (state.phase !== 'rally') return;
+  const lz = p.air ? p.takeoffLz : toLocal(p.team, p.x, p.z).lz;
+  if (lz < endLineLz()) state.rally.ffAt = state.t + 0.12; // the whistle goes a beat after the hit (stepMatch)
 }
 
 // ---------------------------------------------------------------- jumping
@@ -579,6 +800,7 @@ function movePlayers(state, inputs, dt) {
   const b = state.ball;
   for (const p of state.players) {
     if (p.dive) { slidePlayer(p, dt); continue; }
+    if (p.jsv && !p.air && state.phase === 'toss' && p.id === state.serverId) { jsApproach(state, p, dt); continue; } // [jumpserve]
     if (p.air) {
       p.vy -= G * dt; p.y += p.vy * dt; p.jumpT += dt;
       p.x += p.vx * dt; p.z += p.vz * dt;
@@ -656,14 +878,14 @@ function stepBall(state, rng, dt) {
   if (b.heldBy !== null) return;
   // remember where the current flight started (any change of velocity other than gravity is a new launch)
   const pv = b._pv;
-  if (!pv || Math.abs(b.vx - pv.vx) > 1e-6 || Math.abs(b.vz - pv.vz) > 1e-6 || Math.abs(b.vy - pv.vy) > 1e-6) b.launch = { x: b.x, y: b.y, z: b.z, vx: b.vx, vy: b.vy, vz: b.vz, t: state.t };
+  if (!pv || Math.abs(b.vx - pv.vx) > 1e-6 || Math.abs(b.vz - pv.vz) > 1e-6 || Math.abs(b.vy - pv.vy) > 1e-6) b.launch = { x: b.x, y: b.y, z: b.z, vx: b.vx, vy: b.vy, vz: b.vz, t: state.t, ts: b.ts || 0 }; // [jumpserve] ts
   // an online player's ball: hold the floor call briefly so their press can still arrive
   if (state.phase === 'rally' && state.rally.holdUntil && state.t < state.rally.holdUntil) {
     b.vx = 0; b.vy = 0; b.vz = 0; b.y = BALL_R; b._pv = { vx: 0, vy: 0, vz: 0 };
     return;
   }
   const prev = { x: b.x, y: b.y, z: b.z };
-  b.vy -= G * dt;
+  b.vy -= gOf(b) * dt; // [jumpserve] topspin pulls a jump serve down harder
   b.x += b.vx * dt; b.y += b.vy * dt; b.z += b.vz * dt;
   b._pv = { vx: b.vx, vy: b.vy, vz: b.vz };
   if (b.spin) b.spin *= 0.995;
@@ -692,6 +914,7 @@ function stepBall(state, rng, dt) {
       // into the net: drop back on the same side
       b.z = (fromTeam === 0 ? 1 : -1) * (BALL_R + 0.02);
       b.vz = -b.vz * 0.18; b.vx *= 0.4; b.vy = Math.min(b.vy, 0) * 0.3;
+      b.ts = 0; // [jumpserve] the net kills the spin
       emit(state, { type: 'net' });
       if (b.lastKind === 'serve' && b.touches === 0) return fault(state, fromTeam, 'Serve into the net', rng);
       assignNext(state, rng);
@@ -725,7 +948,7 @@ function stepBall(state, rng, dt) {
       if (b.lastKind === 'serve' && b.lastTeam === winner) reason = 'Ace';
       else if (b.lastKind === 'block' && b.lastTeam === winner) reason = 'Stuff block';
       else if (state.cfg.beach && b.lastKind === 'block' && b.lastTeam === landSide && state.rally.lastAttack?.team === winner) reason = 'Kill';
-      else if (b.lastTeam === winner && (b.lastKind === 'spike' || b.lastKind === 'tip')) reason = 'Kill';
+      else if (b.lastTeam === winner && (b.lastKind === 'spike' || b.lastKind === 'tip' || b.lastKind === 'dump')) reason = 'Kill'; // [dump]
       else if (b.lastTeam === landSide) reason = 'Ball down';
       else reason = 'Ball down';
       point(state, winner, reason);
@@ -764,6 +987,7 @@ function point(state, winner, reason, isError = false) {
   }
   state.rally.lastPointReason = reason;
   state.rally.lastWinner = winner;
+  state.rally.svErrTeam = isError && (state.ball.lastKind === 'serve' || reason === 'Foot fault') && state.ball.lastTeam === loser ? loser : -1; // [jumpserve]
   emit(state, { type: 'whistle' });
   emit(state, { type: 'point', team: winner, reason });
   state.phase = 'dead'; state.phaseT = 0;
@@ -827,7 +1051,7 @@ function assignNext(state, rng) {
   if (touchNo > 3) return;
   if (outDeep && rng() < 0.82) { state.rally.next = { pid: -1, kind: 'leave', team, touchNo }; return; }
   let kind, h;
-  if (touchNo === 1) { kind = b.lastKind === 'spike' ? 'dig' : 'pass'; h = kind === 'dig' ? 0.75 : PASS_H; }
+  if (touchNo === 1) { kind = b.lastKind === 'spike' || b.lastKind === 'dump' ? 'dig' : 'pass'; h = kind === 'dig' ? 0.75 : PASS_H; } // [dump]
   else if (touchNo === 2) { kind = 'set'; h = Math.min(SET_H, Math.max(1.1, apexHeight(b) - 0.1)); }
   else {
     kind = 'free'; h = FREE_H;
@@ -851,6 +1075,7 @@ function assignNext(state, rng) {
       if (k === 'S') sc -= 2.2; else if (k === 'L' || k === 'OPP') sc -= 0.2;
     }
     if (isHuman(state, p)) sc -= state.humans[p.id].lock ? 0.6 : 0.25;
+    if (p.sbLate > state.t) sc += p.sbLate - state.t; // [dump] caught out by a second-ball attack
     if (sc < bestScore) { bestScore = sc; best = p; }
   }
   if (!best) return;
@@ -868,6 +1093,7 @@ function checkContacts(state, rng, prev) {
   for (const p of state.players) {
     if (p.dive && tryDive(state, p, prev, rng)) return;
   }
+  if (sbCheck(state, rng)) return; // [dump]
   // spikes: any airborne player with a planned or armed hit, on the team that may touch
   for (const p of state.players) {
     if (!p.air || !p.onCourt) continue;
@@ -917,7 +1143,9 @@ function checkContacts(state, rng, prev) {
   if (prev.y > h && b.y <= h && b.vy < 0) {
     const d = hyp(b.x - p.x, b.z - p.z);
     const R = reachRadius(p, n.kind);
-    if (d <= R + (state.cfg.beach && (n.kind === 'dig' || b.lastKind === 'block') ? 0.55 : 1.0)) {
+    // [jumpserve] a hot jump serve's dip can fool the passer completely: an ace
+    const fooled = b.lastKind === 'serve' && state.rally.serveHeat > 0 && rng() < state.rally.serveHeat * JS.ace * (1.3 - skill(p.r.pass));
+    if (!fooled && d <= R + sbAllow(state, p, state.cfg.beach && (n.kind === 'dig' || b.lastKind === 'block') ? 0.55 : 1.0)) { // [dump]
       const dive = d > R;
       const q0 = botQuality(state, p, n.kind, rng) - (dive ? 0.25 + (d - R) * 0.25 : 0);
       if (dive) setAnim(p, 'dive');
@@ -949,6 +1177,7 @@ function tryHumanContact(state, p, rng, latePress, prev) {
   let q = pend.q - (dive ? 0.3 + (d - R) * 0.5 : Math.max(0, d - 0.4) * 0.45);
   if (dive) setAnim(p, 'dive');
   q *= 0.7 + 0.3 * skill(p.r[kind === 'set' ? 'set' : 'pass']);
+  if (b.lastKind === 'serve' && state.rally.serveHeat) q -= state.rally.serveHeat * JS.passHuman * (1.35 - skill(p.r.pass)); // [jumpserve]
   // team touch rules for a human taking a ball that wasn't theirs
   playTouch(state, p, kind === 'pass' && b.lastKind === 'spike' && b.touchTeam !== p.team ? 'dig' : kind, clamp(q, 0.05, 1), rng, pend.lane);
   emit(state, { type: 'timing', pid: p.id, q: pend.q, label: pend.q > 0.93 ? 'PERFECT' : pend.q > 0.65 ? 'GOOD' : pend.err < 0 ? 'EARLY' : 'LATE' });
@@ -963,6 +1192,7 @@ function botQuality(state, p, kind, rng) {
   let q = skill(p.r[rk]) * DIFF[state.cfg.difficulty] * (0.8 + rng() * 0.3);
   if (kind === 'pass' || kind === 'dig') q -= clamp((sp - 13) / 26, 0, 0.45);
   if (kind === 'pass' && state.rally.serveQ !== undefined && b.lastKind === 'serve') q -= (state.rally.serveQ - 0.5) * 0.25;
+  if ((kind === 'pass' || kind === 'dig') && b.lastKind === 'serve' && state.rally.serveHeat) q -= state.rally.serveHeat * JS.pass * (1.35 - skill(p.r.pass)); // [jumpserve]
   return clamp(q, 0.05, 1);
 }
 
@@ -970,6 +1200,7 @@ function botQuality(state, p, kind, rng) {
 function registerTouch(state, p, kind, rng) {
   const b = state.ball;
   state.rally.holdUntil = 0;
+  b.ts = 0; // [jumpserve] topspin ends at the first touch
   if (kind === 'block') {
     b.touchTeam = p.team; b.touches = 0; b.lastId = p.id; b.lastTeam = p.team; b.lastKind = 'block';
     if (state.cfg.beach) b.touches = 1; // beach: the block counts as one of the three touches
@@ -1017,6 +1248,7 @@ function playTouch(state, p, kind, q, rng, laneWanted) {
     if (isHuman(state, p) || q > 0.92) msg(state, q > 0.9 ? (kind === 'dig' ? 'Great dig!' : 'Perfect pass!') : q > 0.6 ? 'Good pass' : q > 0.3 ? 'Off the net' : 'Shanked', q > 0.6 ? 'good' : 'info');
   } else if (kind === 'set') {
     setAnim(p, 'set');
+    if (b.touches === 2) sbRemember(state, p, false); // [dump]
     const choice = chooseSet(state, p, q, rng, laneWanted);
     if (choice) {
       to = choice.to; T = choice.T;
@@ -1293,7 +1525,7 @@ export function slowMoTarget(state) {
   const n = state.rally.next;
   if (!n || n.kind !== 'set' || n.pid < 0 || !state.humans[n.pid]) return 1;
   const p = state.players[n.pid];
-  if (!p || p.call || p.air) return 1;
+  if (!p || ((p.call || p.air) && state.rally.dump?.pid !== p.id)) return 1; // [dump] stays slow through a committed dump
   const tc = timeToHeightDown(state.ball, n.h);
   if (tc === null || tc <= 0 || tc > 0.5) return 1;
   return SLOW_MO;
@@ -1347,7 +1579,7 @@ function autoMiddleJump(state, p, set) {
   p.vz = clamp((set.hz - hand.z) / travel, -6, 6);
 }
 
-function attack(state, p, rng, qContact) {
+function attack(state, p, rng, qContact, sb = false) { // [dump] sb: a setter's second-ball swing
   const b = state.ball;
   const team = p.team, opp = 1 - team;
   const front = isFront(p);
@@ -1369,6 +1601,7 @@ function attack(state, p, rng, qContact) {
   if (human) {
     const a0 = spikeAimLocal(p.hitAim?.sx ?? p.aimLx, p.hitAim?.sy ?? p.aimLz, pl.lx);
     lx = a0.lx; lz = a0.lz; tip = a0.tip;
+  } else if (sb) { [lx, lz] = openSpot(state, p, SB_ATTACK_SPOTS, rng, 2.5); // [dump]
   } else {
     tip = rng() < 0.1;
     if (tip) { lx = (rng() - 0.5) * 5; lz = 1.3 + rng() * 1.2; }
@@ -1388,7 +1621,7 @@ function attack(state, p, rng, qContact) {
   let T;
   if (tip) T = 0.8 + rng() * 0.2;
   else {
-    const speed = 15 + p.r.attack * 1.05 * (0.55 + 0.45 * q) + (human ? 2 : 0);
+    const speed = (15 + p.r.attack * 1.05 * (0.55 + 0.45 * q) + (human ? 2 : 0)) * (sb ? 0.84 : 1); // [dump] no approach
     const dist = hyp(wx - from.x, wz - from.z);
     T = clamp(dist / speed, 0.3, 0.9);
   }
@@ -1403,7 +1636,7 @@ function attack(state, p, rng, qContact) {
   Object.assign(b, v);
   b.spin = tip ? 0 : 30;
   b.lastKind = tip ? 'tip' : 'spike';
-  emit(state, { type: 'hit', kind: tip ? 'tip' : 'spike', x: b.x, y: b.y, z: b.z, power: tip ? 0.2 : 0.5 + 0.5 * q });
+  emit(state, { type: 'hit', kind: tip ? 'tip' : 'spike', x: b.x, y: b.y, z: b.z, power: tip ? 0.2 : 0.5 + 0.5 * q, ...(sb ? { sb: 1, pid: p.id } : {}) }); // [dump]
   if (human) emit(state, { type: 'timing', pid: p.id, q: qContact, label: qContact > 0.85 ? 'CRUSHED' : qContact > 0.55 ? 'GOOD SWING' : 'WEAK' });
   p.plan = null; p.hitArmed = 0; p.cool = 0.5;
   state.rally.set = null;
@@ -1415,7 +1648,7 @@ function attack(state, p, rng, qContact) {
 // Blocks: the attacked ball crossing the net near raised hands.
 function checkBlock(state, fromTeam, cx, cy, rng) {
   const b = state.ball;
-  if (b.lastKind !== 'spike' && b.lastKind !== 'tip') return false;
+  if (b.lastKind !== 'spike' && b.lastKind !== 'tip' && b.lastKind !== 'dump') return false; // [dump]
   const defTeam = 1 - fromTeam;
   let best = null, bestTop = 0;
   for (const p of onCourt(state, defTeam)) {
@@ -1436,7 +1669,7 @@ function checkBlock(state, fromTeam, cx, cy, rng) {
   const r = rng();
   const pStuff = clamp(0.07 + 0.24 * sk * timing + 0.06 * over, 0.04, 0.42);
   const pSoft = 0.32;
-  const pTool = 0.12;
+  const pTool = b.lastKind === 'dump' ? 0 : 0.12; // [dump] a soft dump is not tooled
   if (state.cfg.beach && r >= pStuff + pSoft + pTool) return false; // beach: a miss is no touch (it would count as one)
   registerTouch(state, p, 'block', rng);
   emit(state, { type: 'hit', kind: 'block', x: cx, y: cy, z: 0, power: 0.7 });
@@ -1461,6 +1694,347 @@ function checkBlock(state, fromTeam, cx, cy, rng) {
   state.rally.set = null;
   assignNext(state, rng);
   return true;
+}
+
+// ---------------------------------------------------------------- [dump] second-ball attacks
+// On the team's second ball the setter (beach: whoever takes the second touch) can go up and, instead
+// of setting, tip it over (a dump; on beach a knuckle "poke", since an open-hand tip is illegal there)
+// or swing at it (a setter attack). Indoor, only a FRONT-ROW setter may: a back-row player can't attack
+// a ball above the net from in front of the 3 m line, so the option is not offered (and attack() still
+// calls "Back-row attack" if it happens anyway). Bots follow the same rule.
+// state.rally.dump = { pid, team, hitAt, jumpAt, hy, commitT, choice, q, press, contact, dead, jumped }
+// while a setter is committed. Defending bots may read it (block/pass rating + how predictable the
+// setter has been); the ones who don't are a beat late.
+const SB_REACH = 0.95;   // hand to ball (horizontal) at the planned contact
+const sbKey = (state) => `${state.rally.crossed || 0}|${state.ball.touchTeam}|${state.ball.touches}|${state.ball.lastId}|${state.score}`;
+
+// Contact height and timing for a jump second ball by p, from the ball's current flight (null: can't).
+function planSecondBall(state, p) {
+  const b = state.ball;
+  if (b.vy > 0 && apexHeight(b) < COURT.netH + 0.3) return null;
+  const tPeak = Math.sqrt(2 * p.jumpMax / G);
+  let hy = Math.min(p.reach + 0.12 + p.jumpMax * 0.97, apexHeight(b) - 0.04);
+  let tc = timeToHeightDown(b, hy);
+  if (tc === null) return null;
+  let jumpAt = state.t + tc - tPeak;
+  if (jumpAt < state.t - DT) {
+    // late call: jump now and meet it on the way up, lower
+    const v0 = Math.sqrt(2 * G * p.jumpMax);
+    tc = null;
+    for (let u = DT; u < 1.2; u += DT) {
+      const hand = p.reach + 0.12 + v0 * u - 0.5 * G * u * u;
+      const by = b.y + b.vy * u - 0.5 * G * u * u;
+      if (by <= hand && b.vy - G * u < 0) { tc = u; hy = by; break; }
+    }
+    if (tc === null) return null;
+    jumpAt = state.t;
+  }
+  if (hy < COURT.netH + 0.12) return null;
+  return { hitAt: state.t + tc, jumpAt, hy, tc };
+}
+
+// Why the second-ball option is not available to p right now (null = it is).
+function sbBlocked(state, p) {
+  if (!state.cfg.beach && !isFront(p)) return 'BACK ROW';
+  const n = state.rally.next, b = state.ball;
+  const tc = timeToHeightDown(b, n.h);
+  const cp = ballAt(b, Math.max(0, tc ?? 0));
+  const l = toLocal(p.team, cp.x, cp.z);
+  if (l.lz > (state.cfg.beach ? 3.2 : 2.0) || l.lz < 0.1) return 'OFF NET';
+  const plan = planSecondBall(state, p);
+  if (!plan) return 'TOO LOW';
+  const at = ballAt(b, plan.tc);
+  if (hyp(at.x - p.x, at.z - p.z) > 2.2) return 'TOO FAR';
+  return null;
+}
+
+// For the HUD (host, local game or a guest's mirror): null, or the state of my second-ball option.
+export function secondBallInfo(state, pid) {
+  if (state.phase !== 'rally') return null;
+  const p = state.players[pid];
+  if (!p || !p.onCourt) return null;
+  const beach = !!state.cfg.beach, d = state.rally.dump;
+  if (d && d.pid === pid) return { mode: 'committed', beach, label: beach ? 'POKE' : 'TIP', t: d.hitAt - state.t };
+  const n = state.rally.next;
+  if (!n || n.kind !== 'set' || n.pid !== pid || n.team !== p.team || n.touchNo !== 2 || p.air || p.dive) return null;
+  const why = sbBlocked(state, p);
+  return why ? { mode: 'blocked', beach, why } : { mode: 'offer', beach, label: beach ? 'POKE' : 'DUMP' };
+}
+
+// Human input while it's their second ball (returns true if it used the input).
+function sbInput(state, p, inp, rng) {
+  if (state.phase !== 'rally') return false;
+  const d = state.rally.dump;
+  if (d && d.pid === p.id) {
+    const kind = inp.jump ? 'dump' : inp.action ? 'attack' : null;
+    if (!kind || d.press || d.dead) return !!kind;
+    const err = (kind === 'dump' ? inp.jumpErr : inp.err) ?? state.t - DT - d.hitAt;
+    if (Math.abs(err) > TIMING_W * 1.35) { sbWhiff(state, p, err); return true; }
+    d.press = { kind, err, sx: (kind === 'attack' ? inp.actionSx : undefined) ?? p.aimLx, sy: (kind === 'attack' ? inp.actionSy : undefined) ?? p.aimLz };
+    if (d.contact) {
+      // pressed late: the ball already reached the hand. Play it from there (an online press from the
+      // spot the host saw at contact, a local one if the ball is still in reach).
+      if (state.humans[p.id]?.remote) Object.assign(state.ball, d.contact);
+      sbContact(state, p, rng);
+    }
+    return true;
+  }
+  if (!inp.jump) return false;
+  const info = secondBallInfo(state, p.id);
+  if (!info) return false;
+  if (info.mode === 'blocked') {
+    msg(state, info.why === 'BACK ROW' ? 'Back-row setter: no dump (a back-row attack is a fault)' : info.why === 'OFF NET' ? 'Too far off the net to dump' : 'Too low to dump', 'bad');
+    return true;
+  }
+  if (p.pend) return true;
+  const plan = planSecondBall(state, p);
+  if (!plan) { msg(state, 'Too late to go up', 'bad'); return true; }
+  state.rally.dump = { pid: p.id, team: p.team, ...plan, commitT: state.t, choice: null, q: 0, press: null, contact: null, dead: false, jumped: false };
+  emit(state, { type: 'callout', pid: p.id, text: state.cfg.beach ? 'Up for a shot! POKE or SPIKE on the ring' : 'Up for a dump! TIP or SPIKE on the ring' });
+  return true;
+}
+
+function sbWhiff(state, p, err) {
+  const d = state.rally.dump;
+  if (d) d.dead = true;
+  msg(state, err < 0 ? 'Too early!' : 'Too late!', 'bad');
+  emit(state, { type: 'timing', pid: p.id, q: 0, label: err < 0 ? 'EARLY' : 'LATE' });
+}
+
+// Called every step from stepMatch: bot setters decide, committed setters take off, stale plans expire.
+function stepSecondBall(state, rng) {
+  if (state.phase !== 'rally') { state.rally.dump = null; return; }
+  const b = state.ball, n = state.rally.next;
+  let d = state.rally.dump;
+  if (!d && n && n.kind === 'set' && n.touchNo === 2 && n.pid >= 0) {
+    const p = state.players[n.pid];
+    const key = sbKey(state);
+    if (p && !isHuman(state, p) && !p.air && !p.dive && p.sbKey !== key) {
+      const tc = timeToHeightDown(b, n.h);
+      if (tc !== null && tc < 0.78 && tc > 0.3) {
+        p.sbKey = key;
+        const pick = botSecondBall(state, p, rng);
+        if (pick) d = state.rally.dump = { pid: p.id, team: p.team, ...pick.plan, commitT: state.t, choice: pick.kind, q: pick.q, press: null, contact: null, dead: false, jumped: false };
+      }
+    }
+  }
+  if (!d) return;
+  const p = state.players[d.pid];
+  if (!p || !p.onCourt || b.touchTeam !== p.team || b.lastId === p.id || (d.dead && state.t > d.hitAt + 0.5)) { state.rally.dump = null; return; }
+  if (!d.jumped && !p.air && !p.dive && state.t + DT / 2 >= d.jumpAt) {
+    d.jumped = true;
+    startJump(state, p, 1);
+    setAnim(p, 'set');   // looks like a jump set until the last moment
+    const at = ballAt(b, Math.max(0, d.hitAt - state.t));
+    const hand = handPoint(p, 0.28);
+    const steps = Math.max(1, Math.round((d.hitAt - state.t) / DT));
+    const travel = DT * (1 - 0.985 ** steps) / (1 - 0.985);
+    const A = isHuman(state, p) ? 1.8 : 3;
+    p.vx = clamp((at.x - hand.x) / travel, -A, A); p.vz = clamp((at.z - hand.z) / travel, -A, A);
+    readSecondBall(state, p, d, at, rng);
+  }
+}
+
+// checkContacts: the committed setter meets the ball at the planned time.
+function sbCheck(state, rng) {
+  const d = state.rally.dump;
+  if (!d || d.dead) return false;
+  const p = state.players[d.pid];
+  if (!d.contact && state.t + DT / 2 >= d.hitAt) {
+    const b = state.ball;
+    d.contact = { x: b.x, y: b.y, z: b.z, vx: b.vx, vy: b.vy, vz: b.vz };
+    d.contactT = state.t;
+  }
+  if (!d.contact) return false;
+  if (!isHuman(state, p) || d.press) return sbContact(state, p, rng);
+  const hu = state.humans[p.id];
+  const grace = hu?.remote ? clamp((hu.lag ?? 0.15) + 0.1, 0.15, 0.4) : TIMING_W * 1.35;
+  if (state.t - d.contactT > grace) sbWhiff(state, p, 1);
+  return false;
+}
+
+function sbContact(state, p, rng) {
+  const d = state.rally.dump, b = state.ball;
+  if (!p.air) { sbWhiff(state, p, d.press ? d.press.err : 1); return false; }
+  const hp = handPoint(p, 0.28);
+  const hd = hyp(b.x - hp.x, b.z - hp.z), dy = b.y - hp.y;
+  if (hd > SB_REACH || dy > 0.55 || dy < -0.9) {
+    d.dead = true;
+    msg(state, 'Out of reach: get under the ball', 'bad');
+    if (isHuman(state, p)) emit(state, { type: 'timing', pid: p.id, q: 0, label: 'MISSED' });
+    return false;
+  }
+  const human = isHuman(state, p);
+  const kind = human ? d.press.kind : d.choice;
+  const reachQ = clamp(1 - Math.max(0, hd - 0.35) / 1.0 - Math.max(0, -dy - 0.15) / 1.2, 0.3, 1);
+  let q;
+  if (human) {
+    const tq = timingQ(d.press.err);
+    q = clamp(tq * reachQ * (kind === 'dump' ? 0.7 + 0.3 * skill(p.r.set) : 1), 0.05, 1);
+    emit(state, { type: 'timing', pid: p.id, q: tq, label: tq > 0.9 ? 'PERFECT' : tq > 0.6 ? 'GOOD' : d.press.err < 0 ? 'EARLY' : 'LATE' });
+  } else q = clamp(d.q * reachQ, 0.05, 1);
+  playSecondBall(state, p, kind, q, rng, human ? { sx: d.press.sx, sy: d.press.sy } : null);
+  return true;
+}
+
+// Who has gone for second balls lately (predictability): true = dump or setter attack.
+function sbRemember(state, p, went) {
+  const h = (state.sbHist ??= {});
+  const a = (h[p.id] ??= []);
+  a.push(!!went); if (a.length > 10) a.shift();
+}
+
+function playSecondBall(state, p, kind, q, rng, aim) {
+  const b = state.ball, team = p.team;
+  state.rally.dump = null;
+  sbRemember(state, p, true);
+  if (kind === 'attack') {
+    if (aim) p.hitAim = aim;
+    attack(state, p, rng, q, true);
+  } else {
+    if (!registerTouch(state, p, 'dump', rng)) return;
+    setAnim(p, 'dump');
+    // back-row rule (the option is not offered, but never let it slip through)
+    if (!state.cfg.beach && !isFront(p) && b.y > COURT.netH) return fault(state, team, 'Back-row attack', rng);
+    let [lx, lz] = aim ? dumpAimLocal(state, p, aim.sx, aim.sy) : botDumpAim(state, p, rng);
+    const err = (1 - q) * 1.9, a = rng() * Math.PI * 2;
+    lx += Math.cos(a) * err * rng(); lz += Math.sin(a) * err * rng();
+    const s = sideSign(team);
+    const from = { x: b.x, y: b.y, z: b.z }, to = { x: s * lx, y: BALL_R, z: -s * Math.max(0.3, lz) };
+    // just over the tape: a clean dump skims it, a loose one floats (easy to dig) or finds the net
+    let over = BALL_R + 0.07 + rng() * 0.22;
+    if (q < 0.5 && rng() < 0.45) over += (0.5 - q) * 1.6;
+    if (q < 0.38 && rng() < 0.5) over = BALL_R - 0.05 - rng() * 0.25;
+    const tz = Math.abs(from.z) + Math.abs(to.z), f = clamp(Math.abs(from.z) / tz, 0.05, 0.95);
+    const yc = COURT.netH + over, lift = yc - from.y - f * (to.y - from.y);
+    const dist = hyp(to.x - from.x, to.z - from.z);
+    const T = Math.max(lift > 0 ? Math.sqrt(2 * lift / (G * f * (1 - f))) : 0, dist / 12, 0.38);
+    const v = solveLaunch(from, to, T);
+    Object.assign(b, v);
+    b.spin = 0;
+    emit(state, { type: 'hit', kind: 'dump', x: b.x, y: b.y, z: b.z, power: 0.25, pid: p.id });
+    msg(state, state.cfg.beach ? 'Poke shot on two!' : 'Setter dump!', 'info');
+    pstat(state, p.id, 'dumps');
+    p.plan = null; p.hitArmed = 0; p.cool = 0.5;
+    state.rally.set = null;
+    state.rally.lastAttack = { team, x: b.x, t: state.t };
+    if (state.pmeta) { state.pmeta.atk = p.id; state.pmeta.set[team] = -1; }
+  }
+  if (state.phase !== 'rally') return;
+  state.rally.sbBall = { id: p.id, kind, t: state.t };
+  sbCaught(state, p, kind, rng);
+  assignNext(state, rng);
+}
+
+// 0..1: how often this setter has gone for it lately (before this one).
+function sbPredict(state, p) {
+  const a = state.sbHist?.[p.id] || [];
+  const r = a.slice(-6);
+  let k = r.filter(Boolean).length / 6;
+  if (a.length && a[a.length - 1]) k += 0.25;       // the same move again
+  return clamp(k, 0, 1);
+}
+
+// The defence reads the setter going up: readers (block or pass rating, how predictable the setter has
+// been, a human's early, telegraphed call) react at once, and a front-row reader near the ball goes up
+// with the setter. The rest are caught a beat late when the ball comes over (sbCaught).
+function readSecondBall(state, setter, d, at, rng) {
+  const opp = 1 - setter.team, pred = sbPredict(state, setter);
+  const tele = isHuman(state, setter) ? clamp((d.hitAt - d.commitT - 0.5) * 0.45, 0, 0.25) : 0;
+  const blocker = state.cfg.beach ? beachBlocker(state, opp) : -1;
+  for (const q of onCourt(state, opp)) {
+    q.sbRead = false; q.sbLate = 0; q.sbBlock = null;
+    if (isHuman(state, q) || q.air || q.dive) continue;
+    const net = state.cfg.beach ? q.id === blocker : isFront(q);
+    const pr = clamp(0.16 + 0.3 * (skill(net ? q.r.block : q.r.pass) - 0.42) / 0.58 + 0.45 * pred + tele, 0.05, 0.85);
+    if (rng() >= pr) continue;
+    q.sbRead = true;
+    const ql = toLocal(opp, q.x, q.z);
+    if (net && ql.lz < 1.8 && Math.abs(q.x - at.x) < 1.7) q.sbBlock = { x: at.x, jumpAt: d.hitAt - 0.2 - rng() * 0.08, until: d.hitAt + 0.3 };
+    else if (!net) q.sbBlock = { cover: toWorld(opp, clamp(ql.lx * 0.7, -3, 3), clamp(ql.lz - 2.6, 3.2, 5)), until: d.hitAt + 0.1 };   // creep in for the tip
+  }
+}
+// Contact: the defenders who did not read it are a beat late.
+function sbCaught(state, setter, kind, rng) {
+  const opp = 1 - setter.team, blocker = state.cfg.beach ? beachBlocker(state, opp) : -1;
+  for (const q of onCourt(state, opp)) {
+    if (q.sbRead || isHuman(state, q) || q.dive) continue;
+    const net = state.cfg.beach ? q.id === blocker : isFront(q);
+    // beach: two defenders set up for the attack on three, so a shot on two catches them out for longer
+    q.sbLate = state.t + (kind === 'attack' ? (net ? 0.14 : 0.04) + rng() * 0.1 : (net ? 0.2 : 0.12) + rng() * 0.16) * (state.cfg.beach ? 2.4 : 1);
+  }
+}
+// aiThink: a late defender keeps going where they were going; a reading blocker steps in and goes up.
+function sbDefend(state, p) {
+  if (p.sbLate > state.t) return true;
+  const k = p.sbBlock;
+  if (!k) return false;
+  if (state.t > k.until || state.phase !== 'rally') { p.sbBlock = null; return false; }
+  if (k.cover) { p.tx = k.cover.x; p.tz = k.cover.z; return true; }
+  const w = toWorld(p.team, toLocal(p.team, k.x, 0).lx, 0.45);
+  p.tx = w.x; p.tz = w.z; p.blocking = true;
+  if (state.t >= k.jumpAt && !p.air) { startJump(state, p, 0.9); setAnim(p, 'block'); p.vx = clamp((k.x - p.x) / 0.3, -2.5, 2.5); p.sbBlock = null; }
+  return true;
+}
+
+// checkContacts: how far a bot can stretch (beyond its reach) for a second-ball attack it did not read.
+function sbAllow(state, p, allow) {
+  const sb = state.rally.sbBall, b = state.ball;
+  if (!sb || b.lastId !== sb.id || (b.lastKind !== 'dump' && b.lastKind !== 'spike')) return allow;
+  return p.sbRead ? allow : Math.min(allow, sb.kind === 'dump' ? (state.cfg.beach ? 0.35 : 0.5) : 1.0);
+}
+
+// Open spots for a dump, hitter-view local coords (lx from the setter's view, lz from the net, far side).
+const DUMP_SPOTS = [[-3.3, 1.5], [-1.8, 2.3], [0, 1.9], [1.8, 2.3], [3.3, 1.5], [-3.7, 7.9], [3.7, 7.9], [0, 4.3], [-2.7, 4.0], [2.7, 4.0]];
+// Score = distance to the nearest defender, less how far they can run while it flies (deep = slower ball).
+function openSpot(state, p, spots, rng, noise = 0.6, run = 0) {
+  const s = sideSign(p.team), k = state.cfg.beach ? 0.85 : 1;
+  const opp = onCourt(state, 1 - p.team);
+  const scored = spots.map((c) => {
+    const wx = s * c[0] * k, wz = -s * c[1] * k;
+    let dmin = 1e9;
+    for (const o of opp) dmin = Math.min(dmin, hyp(o.x - wx, o.z - wz));
+    return { c: [c[0] * k, c[1] * k], d: dmin - run * (0.35 + 0.06 * c[1]) + (rng ? rng() * noise : 0) };
+  }).sort((a, c) => c.d - a.d);
+  return scored[0].c;
+}
+function botDumpAim(state, p, rng) { return openSpot(state, p, DUMP_SPOTS, rng, 0.8, state.cfg.beach ? 1.2 : 3.5); }
+// A human's dump: stick centred = the open spot; down = just over the net; up = pushed deep; else short to that side.
+export function dumpAimLocal(state, p, sx, sy) {
+  if (Math.abs(sx) < 0.3 && Math.abs(sy) < 0.3) return openSpot(state, p, DUMP_SPOTS, null, 0, state.cfg.beach ? 1.2 : 3.5);
+  const k = state.cfg.beach ? 0.85 : 1;
+  const lz = sy < -0.4 ? 1.3 : sy > 0.45 ? 7.6 : 2.3;
+  return [clamp(sx, -1, 1) * 3.4 * k, lz * k];
+}
+// A bot setter swing goes to the open court (no full approach: a bit softer than a hitter's).
+const SB_ATTACK_SPOTS = [[-3.4, 6.4], [3.4, 6.4], [0, 5.0], [-2.6, 3.4], [2.6, 3.4], [0, 7.8], [-3.5, 2.2], [3.5, 2.2]];
+
+// A bot setter's choice on a second ball: null (set it), or { kind: 'dump'|'attack', q, plan }.
+function botSecondBall(state, p, rng) {
+  const n = state.rally.next;
+  if (!n || sbBlocked(state, p)) return null;
+  const plan = planSecondBall(state, p);
+  if (!plan) return null;
+  const b = state.ball, at = ballAt(b, plan.tc);
+  if (hyp(at.x - p.x, at.z - p.z) > 1.3) return null;
+  const lz = toLocal(p.team, at.x, at.z).lz;
+  const nz = (r) => (skill(r) - 0.42) / 0.58;
+  const atk = nz(p.r.attack), jmp = nz(p.r.jump), st = nz(p.r.set);
+  let rate = state.cfg.beach ? 0.03 + 0.04 * atk : 0.22 + 0.24 * (0.5 * atk + 0.3 * jmp + 0.2 * st);
+  if (!state.cfg.beach) { if (lz < 1.45) rate *= 1.35; else if (lz > 1.85) rate *= 0.6; }   // a tight pass invites it
+  // the blocker in front of the setter is not there (late, or pulled away): go for it
+  const opp = 1 - p.team, blocker = state.cfg.beach ? beachBlocker(state, opp) : -1;
+  const front = onCourt(state, opp).filter((q) => (state.cfg.beach ? q.id === blocker : isFront(q)) && toLocal(opp, q.x, q.z).lz < 1.8);
+  if (!front.some((q) => Math.abs(q.x - at.x) < 1.1)) rate *= 1.6;
+  // surprise: rarely twice in a row; more likely after a long run of sets
+  const h = state.sbHist?.[p.id] || [];
+  if (h.slice(-2).some(Boolean)) rate *= 0.3; else if (h.length >= 6 && !h.slice(-8).some(Boolean)) rate *= 1.3;
+  rate *= 0.85 + rng() * 0.3;
+  if (rng() >= rate) return null;
+  const high = plan.hy > COURT.netH + 0.45;
+  const kind = rng() < (0.15 + 0.4 * atk) * (high ? 1 : 0.4) * (state.cfg.beach ? 0.45 : 1) ? 'attack' : 'dump';   // beach: mostly the poke
+  const q = clamp(skill(kind === 'attack' ? p.r.attack : (p.r.set + p.r.attack) / 2) * DIFF[state.cfg.difficulty] * (0.38 + rng() * 0.72), 0.05, 1);
+  return { kind, q, plan };
 }
 
 // ---------------------------------------------------------------- bots
@@ -1489,6 +2063,7 @@ function aiThink(state, rng) {
     const oppSet = setInfo && setInfo.team !== team ? setInfo : null;
     for (const p of players) {
       if (p.air || p.dive) continue;
+      if (sbDefend(state, p)) continue; // [dump] caught out by a second-ball attack, or reading it
       let tgt = null;
       const k = kindOfRole(p);
       const loc = (lx, lz) => toWorld(team, lx, lz);
@@ -1583,8 +2158,9 @@ function aiThink(state, rng) {
 export function timingFor(state, pid) {
   const p = state.players[pid];
   const b = state.ball;
-  if (state.phase === 'toss' && pid === state.serverId) { const t = timeToHeightDown(b, 3.0); return { kind: 'serve', t }; }
+  if (state.phase === 'toss' && pid === state.serverId) { const t = timeToHeightDown(b, serveContactH(state)); return { kind: 'serve', t, jump: !!state.rally.svJump }; } // [jumpserve]
   if (state.phase !== 'rally') return null;
+  if (state.rally.dump?.pid === pid) return { kind: 'dump', t: state.rally.dump.hitAt - state.t }; // [dump]
   const middle = middleAttack(state, pid);
   if (middle) return { kind: 'spike', t: middle.hitAt - state.t };
   if (p.air) return { kind: 'spike', t: null };
@@ -1610,6 +2186,7 @@ export function aimPoint(state, pid, stick) {
   let lx, lz;
   if (pid === state.serverId && (state.phase === 'serve' || state.phase === 'toss')) {
     [lx, lz] = serveAim(state.cfg.beach, sx, sy);
+  } else if (state.phase === 'rally' && state.rally.dump?.pid === pid) { [lx, lz] = dumpAimLocal(state, p, sx, sy); // [dump]
   } else if (state.phase === 'rally' && (mySet || p.air && b.z * s > 0 && b.touchTeam === p.team)) {
     const a0 = spikeAimLocal(sx, sy, toLocal(p.team, mySet ? set.hx : b.x, b.z).lx);
     lx = a0.lx; lz = a0.lz;

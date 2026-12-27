@@ -67,26 +67,31 @@ export function makeRng(seed = 12345) {
   };
 }
 
-// Velocity that carries a ballistic point from `from` to `to` in time T.
-export function solveLaunch(from, to, T) {
+// [jumpserve] Topspin: ball.ts (m/s^2, >= 0) is an extra downward pull (Magnus-like dip) on a jump
+// topspin serve, cleared on the first touch. Every ballistic helper below uses gOf(ball).
+export const gOf = (b) => G + (b && b.ts > 0 ? b.ts : 0);
+
+// Velocity that carries a ballistic point from `from` to `to` in time T (g: total downward accel).
+export function solveLaunch(from, to, T, g = G) { // [jumpserve] g
   return {
     vx: (to.x - from.x) / T,
-    vy: (to.y - from.y + 0.5 * G * T * T) / T,
+    vy: (to.y - from.y + 0.5 * g * T * T) / T,
     vz: (to.z - from.z) / T,
   };
 }
 
 // Ball position after t seconds of free flight.
 export function ballAt(b, t) {
-  return { x: b.x + b.vx * t, y: b.y + b.vy * t - 0.5 * G * t * t, z: b.z + b.vz * t };
+  return { x: b.x + b.vx * t, y: b.y + b.vy * t - 0.5 * gOf(b) * t * t, z: b.z + b.vz * t }; // [jumpserve] gOf
 }
 
 // Time until the ball, falling, passes height h. Negative = it already passed (seconds ago).
 // Returns null if the ball never reaches that height.
 export function timeToHeightDown(b, h) {
-  const disc = b.vy * b.vy + 2 * G * (b.y - h);
+  const g = gOf(b); // [jumpserve]
+  const disc = b.vy * b.vy + 2 * g * (b.y - h);
   if (disc < 0) return null;
-  return (b.vy + Math.sqrt(disc)) / G;
+  return (b.vy + Math.sqrt(disc)) / g;
 }
 
 // Height at which a ballistic path crosses the net plane (z = 0); null if it never does going forward.
@@ -94,12 +99,13 @@ export function netCrossing(from, v) {
   if (Math.abs(v.vz) < 1e-6) return null;
   const t = -from.z / v.vz;
   if (t <= 0) return null;
-  return { t, x: from.x + v.vx * t, y: from.y + v.vy * t - 0.5 * G * t * t };
+  const g = gOf(v.ts !== undefined ? v : from); // [jumpserve] topspin from the velocity, else the ball
+  return { t, x: from.x + v.vx * t, y: from.y + v.vy * t - 0.5 * g * t * t };
 }
 
 export function apexHeight(b) {
   if (b.vy <= 0) return b.y;
-  return b.y + (b.vy * b.vy) / (2 * G);
+  return b.y + (b.vy * b.vy) / (2 * gOf(b)); // [jumpserve] gOf
 }
 
 // Where the ball would hit the floor if nothing touches it (ignores the net).

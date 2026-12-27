@@ -4,6 +4,7 @@ import { allTeams, getTeam, teamOverall, PRESET_TEAMS, validateTeam, teamDivisio
 import { openTeamBuilder, drawJersey } from './ui/teambuilder.js';
 import { createSession, advance, POSITIONS, setLag, removeHuman } from './game/session.js';
 import { timingFor, landingSpot, aimPoint, middleAttack, canDive } from './sim/match.js';
+import { secondBallInfo } from './sim/match.js'; // [dump]
 import { toLocal, netHeight } from './sim/core.js';
 import { createControls } from './game/controls.js';
 import { createHud, canFullscreen } from './game/hud.js'; // [mobile] canFullscreen
@@ -23,6 +24,7 @@ import {
 const LS = 'spikeline.settings.v1';
 const DEF = { sound: true, quality: 'auto', assist: false, guide: false, name: '', myTeam: PRESET_TEAMS[0].id, oppTeam: PRESET_TEAMS[1].id, mode: 'team', pos: 'OH', length: 'quick', diff: 'easy' };
 Object.assign(DEF, AUDIO_DEFAULTS); // [audio] music on/off, volumes, Built-in vs My songs
+DEF.serveType = 'float'; // [jumpserve] remembered Float / Jump serve choice
 let S = { ...DEF };
 try { S = { ...DEF, ...(JSON.parse(localStorage.getItem(LS) || '{}') || {}) }; } catch { /* storage blocked */ }
 delete S.autoMove; // v1 setting replaced by assist (off by default)
@@ -285,6 +287,7 @@ function howTo(back) {
   t.innerHTML = `
   <p><b>Move</b> with the stick on the left side of the screen (or WASD / arrows). With auto-move on, your player runs to the right spot when you let go.</p>
   <p><b>Serve</b> · Move left or right behind the end line. Tap <b>SERVE</b> to toss, aim with the stick, then tap <b>HIT</b> when the ring closes.</p>
+  <p><b>Jump serve</b> · Before the toss, tap the <b>FLOAT | JUMP</b> chip (or V) to pick your serve; it stays picked. A jump serve starts deeper: tap <b>SERVE</b> to toss high, your server runs in and jumps, and you tap <b>HIT</b> as the ring closes at the top of the jump. The window is tighter than a float: perfect is a fast, dipping topspin ball that is hard to pass, late goes into the net, early goes long, and a sloppy swing just floats. Take off behind the line; landing inside is fine.</p>
   <p><b>Pass / dig:</b> a ring closes around the ball as it drops toward you. Tap <b>PASS</b> when it closes (it lights up). Perfect timing gives your setter a perfect ball.</p>
   <p><b>Dive</b> · For a ball out of reach, tap <b>DIVE</b> just before it drops. Push the stick toward the ball or leave it centered to dive toward its path. Your player digs on contact and takes a moment to get up.</p>
   <p><b>Set:</b> push the stick to call the set, then tap <b>SET</b> when the ring closes. Left = outside, Up = quick to the middle, Right = right side, Down = back-row pipe. No direction lets the setter pick.</p>
@@ -292,11 +295,12 @@ function howTo(back) {
   <p><b>Plays:</b> pick your team's play before the match, and between points with the <b>Play ▾</b> button at the top. Each play gives your hitters a route: 4, Hut and Go on the left; 1, Back 1, 3 (Shoot), Slide and 2 in the middle; 5 and Red on the right; Pipe and D from the back row. The route shows at the bottom of the screen.</p>
   <p><b>Indoor setting</b> · Time slows as the pass comes down. Tap a hitter or use the stick, then tap <b>SET</b> when the ring closes. Beach runs at full speed.</p>
   <p><b>Middle attacks</b> · On a 1, Back 1, Shoot, Slide or 2, your hitter jumps automatically. Aim and tap <b>SPIKE</b> as the ring closes for the hardest, most accurate swing.</p>
+  <!-- [dump] --><p><b>Setter dump and setter attack</b> · When you set from the front row, the jump button reads <b>DUMP</b> as the pass comes down. Tap it to go up as if to set, then, as the ring closes, tap <b>TIP</b> to dump it over (stick centered finds the open spot; down = just over the net, up = pushed deep) or <b>SPIKE</b> to swing at it (aim like a spike). A back-row setter can't (it would be a back-row attack): the button shows <b>BACK ROW</b>. Use it as a surprise: blockers read a setter who does it every time. On the beach it's a knuckle <b>POKE</b> on two.</p>
   <p><b>Block:</b> when the other team attacks, tap <b>BLOCK</b> as their hitter jumps. Move first so you are in front of them.</p>
   <p><b>Full team:</b> you jump to whoever should play the ball next. <b>SWITCH</b> moves you to another player, <b>LOCK</b> keeps you on the player you are on.</p>
   <p><b>Beach 2v2:</b> two players a side on a smaller sand court. Whoever doesn't pass sets, and the passer attacks. Setting: stick left or right picks the side, up for the middle; no direction sets the side your partner passed from. The block counts as a touch, and partners take turns serving.</p>
   <p><b>Online:</b> one person hosts and shares the 4-letter code. Each player picks a side and either full team or one position. Bots fill every other spot.</p>
-  <p class="dim">Keyboard · Space = action, K = jump, F = dive, Q = switch, L = lock, P = pause.</p>`;
+  <p class="dim">Keyboard · Space = action, K = jump (dump, tip), F = dive, Q = switch, L = lock, V = float / jump serve, P = pause.<!-- [dump] --></p>`;
   body.appendChild(t);
   show(p);
 }
@@ -411,10 +415,14 @@ function onEvents(evs, st, myPid) {
     else if (e.type === 'msg') hud.callout(String(e.text || ''), e.tone);
     else if (e.type === 'callout' && e.pid === myPid) hud.callout(String(e.text || ''), 'good');
     else if (e.type === 'hit' && (e.kind === 'spike' || e.kind === 'block') && (e.power ?? 0) > 0.7) camShake = Math.max(camShake, 0.35);
+    else if (e.type === 'hit' && e.kind === 'serve' && e.jump && (e.power ?? 0) > 0.85) camShake = Math.max(camShake, 0.2); // [jumpserve]
   }
 }
 
 // What the HUD shows for my player this frame.
+// [nametag] the name tag: last name only, cut short, so it stays small
+let tagPid = -1, tagSince = 0;
+function shortName(n) { const t = String(n ?? '').trim().split(/\s+/); const last = t.length > 1 ? t[t.length - 1] : (t[0] || ''); return last.length > 11 ? `${last.slice(0, 10)}…` : last; }
 function hudInfo(st, pid) {
   const info = { ring: null, tag: null, hint: '', net: game?.netLine || '' };
   if (pid < 0 || !renderer) return { info, labels: { action: 'ACTION', jump: 'JUMP' } };
@@ -429,10 +437,14 @@ function hudInfo(st, pid) {
   const oppAttack = st.phase === 'rally' && set && set.team !== p.team;
   const ballMySide = toLocal(p.team, b.x, b.z).lz > 0;
   let action = 'PASS', jump = 'JUMP', hot = false, setDirs = false;
-  if (st.serverId === pid && (st.phase === 'serve' || st.phase === 'pre')) { action = 'SERVE'; info.hint = 'Move along the end line. Tap SERVE to toss.'; }
-  else if (st.serverId === pid && st.phase === 'toss') { action = 'HIT'; hot = true; info.hint = 'Aim with the stick. Tap HIT when the ring closes.'; }
+  let serveChip = null; // [jumpserve]
+  if (st.serverId === pid && (st.phase === 'serve' || st.phase === 'pre')) {
+    action = 'SERVE'; serveChip = S.serveType === 'jump' ? 'jump' : 'float'; // [jumpserve] serve type in the hint
+    info.hint = serveChip === 'jump' ? 'Jump serve · Move along the end line. Tap SERVE to toss.' : 'Float serve · Move along the end line. Tap SERVE to toss.';
+  }
+  else if (st.serverId === pid && st.phase === 'toss') { action = 'HIT'; hot = true; info.hint = st.rally.svJump ? 'Jump serve · Aim, then tap HIT at the top of the jump.' : 'Float serve · Aim with the stick. Tap HIT when the ring closes.'; } // [jumpserve]
   else if (autoJump) { action = 'SPIKE'; hot = Math.abs(tm.t) < 0.14; info.hint = 'Aim the red target. Tap SPIKE when the ring closes.'; }
-  else if (p.air) { action = 'SPIKE'; hot = true; info.hint = 'Tap SPIKE now. Stick aims, pull down to tip.'; }
+  else if (p.air && !(b.lastKind === 'serve' && b.lastId === pid)) { action = 'SPIKE'; hot = true; info.hint = 'Tap SPIKE now. Stick aims, pull down to tip.'; } // [jumpserve] not while landing from your own jump serve
   else if (tm && tm.kind === 'set') {
     action = 'SET';
     setDirs = true;
@@ -450,11 +462,32 @@ function hudInfo(st, pid) {
     if (pr.visible) info.ring = { x: pr.x, y: pr.y, t: tm.t };
     if (!autoJump && Math.abs(tm.t) < 0.4) hot = true;
   }
+  // [dump] second ball: JUMP reads DUMP (POKE on beach) in the set window, greyed with the reason when
+  // it isn't allowed; once committed, tap TIP/POKE (JUMP) or SPIKE (ACTION) as the ring closes
+  const sb = secondBallInfo(st, pid);
+  let jumpHot = false, jumpDim = false, jumpSb = false;
+  if (sb?.mode === 'offer') { jump = sb.label; jumpSb = true; info.hint = `${info.hint} Or tap ${sb.label} to attack it on two.`.trim(); }
+  else if (sb?.mode === 'blocked') { jump = sb.why.replace(' ', '\n'); jumpDim = true; }
+  else if (sb?.mode === 'committed') {
+    action = 'SPIKE'; jump = sb.label; jumpSb = true;
+    hot = jumpHot = Math.abs(sb.t) < 0.4;
+    info.hint = `Tap ${sb.label} to tip it over, or SPIKE to swing, as the ring closes. Stick aims.`;
+  }
   // name tag over my player
   const tp = renderer.project(p.x, p.y + 2.35, p.z);
   const r = st.teams[p.team].roster[p.ri];
-  if (tp.visible) info.tag = { x: tp.x, y: tp.y, html: `<b>#${esc(r?.num ?? '')}</b> ${esc(r?.name ?? '')} · ${esc(st.cfg?.beach ? `P${p.ri + 1}` : POSNAME[r?.pos] ? r.pos : '')}${st.humans[pid]?.lock ? ' 🔒' : ''}` };
-  return { info, labels: { action, jump, actionHot: hot, setDirs, autoJump, canDive: canDive(st, p), aimDirs: myAttack && (p.air || autoJump) } };
+  const jumpServing = st.serverId === pid && st.rally?.svJump && (st.phase === 'toss' || p.air); // [jumpserve] keep the tag off the ball at contact
+  // [nametag] the yellow ring and arrow already mark you. The small name tag shows only between points;
+  // during play just the shirt number, and only for a moment after control moves to a new player.
+  const nowT = performance.now();
+  if (pid !== tagPid) { tagPid = pid; tagSince = nowT; }
+  const live = st.phase === 'serve' || st.phase === 'toss' || st.phase === 'rally';
+  const lockI = st.humans[pid]?.lock ? ' 🔒' : '';
+  let tagHtml = null;
+  if (!live) tagHtml = `<b>#${esc(r?.num ?? '')}</b> ${esc(shortName(r?.name))} · ${esc(st.cfg?.beach ? `P${p.ri + 1}` : POSNAME[r?.pos] ? r.pos : '')}${lockI}`;
+  else if (nowT - tagSince < 1300) tagHtml = `<b>#${esc(r?.num ?? '')}</b>`;
+  if (tp.visible && !jumpServing && tagHtml) info.tag = { x: tp.x, y: tp.y, html: tagHtml, mini: live };
+  return { info, labels: { action, jump, actionHot: hot, setDirs, autoJump, canDive: canDive(st, p), aimDirs: myAttack && (p.air || autoJump), jumpHot, jumpDim, jumpSb, serveChip, serving: st.serverId === pid && st.phase === 'toss' } }; // [dump] jumpHot/jumpDim/jumpSb [jumpserve] serveChip, serving
 }
 
 // ---------------------------------------------------------------- play calls
@@ -516,6 +549,8 @@ function tick(dt, nowS) {
     return;
   }
   const input = controls.poll();
+  if (input.svt) { S.serveType = S.serveType === 'jump' ? 'float' : 'jump'; save(); } // [jumpserve] the chip (or V) flips it
+  input.svt = S.serveType === 'jump' ? 'jump' : 'float'; // [jumpserve] sent every frame, applied before the toss
   if (game.kind === 'guest') {
     guestTick(input, nowS);
     st = game.mirror.st; evs = game.pendingEvents; game.pendingEvents = [];
@@ -796,10 +831,11 @@ function guestTick(input, nowS) {
     if (pid >= 0) { const tm = timingFor(m.st, pid); if (tm && tm.t !== null && tm.t !== undefined) err = -tm.t; }
     net.sender.press('action', err, input.actionSx, input.actionSy);
   }
-  if (input.jump) net.sender.press('jump');
+  if (input.jump) { let je; if (pid >= 0) { const tm = timingFor(m.st, pid); if (tm?.kind === 'dump') je = -tm.t; } net.sender.press('jump', je); } // [dump] a timed tip
   if (input.dive) net.sender.press('dive', undefined, input.diveSx, input.diveSy);
   if (input.switch) net.sender.press('switch');
   if (input.lock) net.sender.press('lock');
+  net.sender.serveType(input.svt); // [jumpserve]
   const pk0 = playsUi.takeInput();
   if (pk0.call) net.sender.call(pk0.call);
   if (pk0.play) net.sender.play(pk0.play);

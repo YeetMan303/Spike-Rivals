@@ -176,7 +176,7 @@ export const sfx = {
   hit(kind = 'pass', power = 0.5) {
     if (kind === 'set') return sfx.set();
     if (kind === 'block') return sfx.block(power);
-    if (kind === 'tip') return sfx.tip();
+    if (kind === 'tip' || kind === 'dump') return sfx.tip(); // [dump]
     if (kind === 'spike') return sfx.spike(power);
     if (kind === 'serve') return sfx.serve(power);
     return sfx.pass(kind === 'dig');
@@ -280,7 +280,7 @@ export function playEvents(events, myTeam = 0, myPids = []) {
   let n = 0;
   for (const e of events) {
     if (e.type === 'hit') {
-      sfx.hit(e.kind, e.power ?? 0.5);
+      sfx.hit(e.kind === 'serve' && e.jump && (e.power ?? 0) > 0.6 ? 'spike' : e.kind, e.power ?? 0.5); // [jumpserve] a jump serve smacks like a spike
       if (e.kind === 'serve') oohAt = 0;
       if (e.kind === 'spike' && (e.power ?? 0) > 0.75) duckMusic(0.75, 0.25);
       n++;

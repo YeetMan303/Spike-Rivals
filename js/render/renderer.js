@@ -31,6 +31,7 @@ import { Athlete, ANIMS, SKIN_TONES } from './athlete.js';
 import { createBall, createHelpers, createFx, createPlayerBlobs } from './effects.js';
 import { createMarkers } from './markers.js'; // [chars]
 import { buildColiseum, COLISEUM_FOG } from './coliseum.js'; // [coliseum]
+import { createBench } from './bench.js'; // [bench] fixed benches: off-court players walk to a seat, seated reserves
 import { netHeight } from '../sim/core.js';
 
 export { ANIMS };
@@ -57,6 +58,7 @@ const REF_PLAYER = {
   look: { skin: 3, hair: 'buzz', hairColor: '#2a2a2a', height: 1.8, headband: null, sleeves: 'short', kneepads: SKIN_TONES[3] },
 };
 
+const REG_COURT = { halfW: 4.5, halfL: 9 }, BIG_COURT = { halfW: 5.4, halfL: 10.8 }; // [bench] for the walk off court
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const sstep = (a, b, x) => {
   const t = clamp((x - a) / (b - a), 0, 1);
@@ -189,6 +191,8 @@ export function createRenderer(canvas, opts = {}) {
   const blobs = createPlayerBlobs(16);
   blobs.setQuality(quality);
   scene.add(blobs.mesh);
+  const bench = createBench(); // [bench]
+  scene.add(bench.group); // [bench]
 
   // ---------------------------------------------------------------- state
   let time = 0;
@@ -204,8 +208,6 @@ export function createRenderer(canvas, opts = {}) {
   const wantTgt = new THREE.Vector3();
   const tmpV = new THREE.Vector3();
   const playersById = new Map();
-  const benchSpots = [null, null];
-  const benchAcc = [{ x: 0, z: 0, n: 0 }, { x: 0, z: 0, n: 0 }];
 
   function pixelCap() {
     return TIERS[quality].pixelCap;
@@ -259,6 +261,7 @@ export function createRenderer(canvas, opts = {}) {
     disposeAthletes();
     if (!Array.isArray(teams)) {
       teamsKey = null;
+      bench.setTeams(null); // [bench]
       return;
     }
     for (let t = 0; t < 2; t++) {
@@ -283,6 +286,7 @@ export function createRenderer(canvas, opts = {}) {
       }
     }
     arena.setTeams(teams);
+    bench.setTeams(venue === 'beach' ? null : teams, quality); // [bench] seated reserves (none on the beach)
     colis.setTeams(teams); // [coliseum] fan colours, card stunts
     teamsKey = keyOf(teams);
   }
@@ -300,6 +304,7 @@ export function createRenderer(canvas, opts = {}) {
     const kitChange = (venue === 'beach') !== (v === 'beach'); // [coliseum] indoor <-> coliseum keeps the kit
     venue = v; // [coliseum]
     arena.setVenue(venue);
+    bench.setVenue(venue); // [bench]
     colis.setActive(venue === 'coliseum'); // [coliseum]
     LIGHT[venue](); // [env] no environment maps to swap
     if (kitChange) teamsKey = null; // rebuild the athletes in the right kit [coliseum]
@@ -320,7 +325,7 @@ export function createRenderer(canvas, opts = {}) {
     if (sig === eventSig) return; // same step rendered twice
     eventSig = sig;
     fx.handle(events);
-    for (const e of events) if (e && e.type === 'point') excite = 1;
+    for (const e of events) if (e && e.type === 'point') { excite = 1; bench.onPoint(e.team); } // [bench] the benches react
     for (const e of events) if (e && e.type === 'match' && venue === 'coliseum') colis.celebrate({ team: e.team }); // [coliseum] the final is won
   }
 
@@ -346,6 +351,8 @@ export function createRenderer(canvas, opts = {}) {
     const follow = ballOn ? clamp((Number(b.x) || 0) * CAM.followX, -CAM.maxFollow, CAM.maxFollow) : 0;
     wantPos.set(follow * 0.6, CAM.pos.y * ck + 1.2 * dolly, zs * (CAM.pos.z * ck + lean * 0.35 + 3 * dolly));
     wantTgt.set(follow, CAM.target.y - 0.3 * dolly, zs * (CAM.target.z * ck + lean + 1.0 * dolly));
+    const back = ctrlZ === null ? 0 : clamp(ctrlZ - 9.9 * ck, 0, 2.8); // [jumpserve] you are deep behind the end line (a jump-serve setup): slide the view back with you
+    if (back > 0) { wantPos.z += zs * back; wantTgt.z += zs * back; }
     const crane = colis.cameraOverride(); // [coliseum] slow crane over the bowl while the champions celebrate
     if (crane) { wantPos.copy(crane.pos); wantTgt.copy(crane.tgt); } // [coliseum]
     if (!camReady) {
@@ -396,8 +403,7 @@ export function createRenderer(canvas, opts = {}) {
 
     // players
     playersById.clear();
-    benchAcc[0].n = benchAcc[1].n = 0;
-    benchAcc[0].x = benchAcc[1].x = benchAcc[0].z = benchAcc[1].z = 0;
+    const court = arena.courtSize && arena.courtSize.big ? BIG_COURT : REG_COURT; // [bench]
     const players = (state && Array.isArray(state.players)) ? state.players : [];
     for (const a of athletes) if (a) a.root.visible = false;
     const b = state && state.ball;
@@ -407,27 +413,11 @@ export function createRenderer(canvas, opts = {}) {
       playersById.set(p.id, p);
       const a = athletes[p.id];
       if (!a) continue;
-      if (venue === 'beach' && p.onCourt === false) continue; // beach: only the pairs are drawn
+      if (venue === 'beach' && p.onCourt === false) { bench.skip(p); continue; } // beach: only the pairs are drawn [bench]
       a.root.visible = true;
-      a.update(p, dt, b);
+      if (venue === 'beach') a.update(p, dt, b); // [bench]
+      else bench.drive(p, a, dt, b, court); // [bench] off court: walk to a seat on the fixed bench and sit
       blobs.add(a.root.position.x, a.root.position.z, Number(p.y) || 0, 0.85 * a.scale);
-      if (p.onCourt === false && (p.team === 0 || p.team === 1)) {
-        const acc = benchAcc[p.team];
-        acc.x += Number(p.x) || 0;
-        acc.z += Number(p.z) || 0;
-        acc.n++;
-      }
-    }
-    for (let t = 0; t < 2; t++) {
-      const acc = benchAcc[t];
-      if (acc.n > 0) {
-        const mx = acc.x / acc.n;
-        const mz = acc.z / acc.n;
-        const out = Math.abs(mx) > 0.5 ? Math.sign(mx) : 1;
-        benchSpots[t] = { x: mx + out * 0.9, z: mz };
-      } else {
-        benchSpots[t] = null;
-      }
     }
     refState.animT = time;
     referee.update(refState, dt, b);
@@ -441,7 +431,8 @@ export function createRenderer(canvas, opts = {}) {
     helpers.update(view, playersById, time);
     markers.update(view, playersById, athletes, state, camera, time); // [chars]
     fx.update(dt, camera);
-    arena.update(time, { excite, camZ: camera.position.z, benchSpots });
+    bench.update(dt, time, state, camera); // [bench] seated reserves (after the camera: bench culling)
+    arena.update(time, { excite, camZ: camera.position.z }); // [bench] benches stay put
     colis.update(time, dt, { excite, phase: state && state.phase, state, camera }); // [coliseum]
 
     renderer.render(scene, camera);
@@ -469,6 +460,7 @@ export function createRenderer(canvas, opts = {}) {
     referee.setShadows(T.shadows);
     arena.setQuality(quality);
     colis.setQuality(quality); // [coliseum]
+    bench.setQuality(quality); // [bench]
     blobs.setQuality(quality);
     markers.setQuality(quality); ball.setQuality(quality); referee.setOutlines(quality !== 'low'); // [chars]
     // materials must recompile when shadows are switched
@@ -510,6 +502,7 @@ export function createRenderer(canvas, opts = {}) {
     referee.dispose();
     arena.dispose();
     colis.dispose(); // [coliseum]
+    bench.dispose(); // [bench]
     ball.dispose();
     helpers.dispose();
     markers.dispose(); // [chars]
@@ -531,6 +524,7 @@ export function createRenderer(canvas, opts = {}) {
     // extras (not required by INTERFACE.md)
     celebrate: (o) => colis.celebrate(o || {}), // [coliseum] confetti + fireworks (+ crane in the coliseum); { team, crane }
     getVenue: () => venue, // [coliseum]
+    bench, // [bench] reserves / walkers (tests)
     dispose,
     getQuality: () => quality,
     isAutoQuality: () => autoQ,

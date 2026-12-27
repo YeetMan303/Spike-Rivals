@@ -17,9 +17,11 @@ import { buildBeachVenue, BEACH_COURT } from './beach.js';
 
 export const REF_STAND = { x: 5.85, y: 1.22, z: 0 }; // where the referee stands (feet)
 const DEFAULT_BENCH = [
-  { x: -8.3, z: 4.5 },  // team 0 (plays on z > 0)
-  { x: -8.3, z: -4.5 }, // team 1
+  { x: -8.3, z: 4.82 },  // team 0 (plays on z > 0) [bench] fixed furniture, long enough for a squad
+  { x: -8.3, z: -4.82 }, // team 1
 ];
+// [bench] team bench layout (bench.js seats the players): seat k of a team is at z = side * (Z0 + k * PITCH)
+export const BENCH = { x: -8.3, len: 6.2, seatY: 0.485, z0: 2.1, pitch: 0.68, seats: 9, at: DEFAULT_BENCH }; // [bench]
 
 const ROOM_X = 18;
 const ROOM_Z = 25;
@@ -256,11 +258,11 @@ export function buildArena({ quality = 'high', anisotropy = 4 } = {}) {
 
   // ---------------------------------------------------------------- team benches
   const benchFrame = keep(mergeParts([
-    { geo: new THREE.BoxGeometry(0.44, 0.07, 4.2), matrix: mat([0, 0.45, 0]), color: cream },
-    ...[-1.9, 0, 1.9].map((z) => ({ geo: new THREE.BoxGeometry(0.36, 0.42, 0.07), matrix: mat([0, 0.21, z]), color: PAL.indigoHi })),
+    { geo: new THREE.BoxGeometry(0.44, 0.07, BENCH.len), matrix: mat([0, 0.45, 0]), color: cream }, // [bench] 6.2 m
+    ...[-2.9, -0.97, 0.97, 2.9].map((z) => ({ geo: new THREE.BoxGeometry(0.36, 0.42, 0.07), matrix: mat([0, 0.21, z]), color: PAL.indigoHi })), // [bench]
   ]));
   const benchInk = keep(outlineGeometry(benchFrame));
-  const benchBackGeo = keep(new THREE.BoxGeometry(0.08, 0.45, 4.2));
+  const benchBackGeo = keep(new THREE.BoxGeometry(0.08, 0.45, BENCH.len)); // [bench]
   const benchBackInk = keep(outlineGeometry(benchBackGeo));
   const benches = [0, 1].map((i) => {
     const g = new THREE.Group();
@@ -601,19 +603,8 @@ export function buildArena({ quality = 'high', anisotropy = 4 } = {}) {
     if (venue === 'beach') beach.update(t);
     // boards scroll slowly
     adTex.offset.x = (t * 0.02) % 1;
-    // benches follow wherever the sim puts the bench players
-    if (o.benchSpots) {
-      for (let i = 0; i < 2; i++) {
-        const s = o.benchSpots[i];
-        const target = s || DEFAULT_BENCH[i];
-        const b = benches[i];
-        b.position.x += (target.x - b.position.x) * 0.2;
-        b.position.z += (target.z - b.position.z) * 0.2;
-        // backrest on the side away from the court
-        const outward = b.position.x >= 0 ? 1 : -1;
-        b.userData.back.position.x = 0.2 * outward;
-      }
-    }
+    // [bench] benches are fixed furniture beside the court (they used to follow the off-court players
+    // onto the floor); o.benchSpots is ignored. bench.js walks the players to their seats.
   }
 
   function dispose() {

@@ -140,6 +140,8 @@ export function toSimInputs(s, raw) {
       out[c.pid].actionSy = r.actionSy ?? r.sy;
     }
     if (r.call) out[c.pid].call = r.call;
+    if (r.jump && Number.isFinite(r.jumpErr)) out[c.pid].jumpErr = r.jumpErr; // [dump] a guest's timed dump tip
+    if (r.svt === 'jump' || r.svt === 'float') out[c.pid].svt = r.svt; // [jumpserve] Float / Jump serve choice
   }
   return out;
 }
@@ -201,6 +203,7 @@ function mergeEdges(held, raw) {
       r.actionSy = h.actionSy ?? h.sy;
     }
     for (const k of EDGES) if (h[k]) { r[k] = true; if (k === 'action' && h.err !== undefined && r.err === undefined) r.err = h.err; }
+    if (h.jump && h.jumpErr !== undefined && r.jumpErr === undefined) r.jumpErr = h.jumpErr; // [dump]
     for (const k of CALLS) if (h[k] && !r[k]) r[k] = h[k];
     out[hid] = r;
   }

@@ -4,6 +4,7 @@
 // settings and, in a match, snapshots of the game. Everything heard here is untrusted input.
 import { createMatch, isPlayId, syncSlots } from '../sim/match.js';
 import { G, BALL_R, COURT, clamp } from '../sim/core.js';
+import { serveContactH } from '../sim/match.js'; // [jumpserve]
 import { validateTeam } from '../data/teams.js';
 const CODE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ';
 export const makeCode = (rng = Math.random) => Array.from({ length: 4 }, () => CODE_CHARS[Math.floor(rng() * CODE_CHARS.length)]).join('');
@@ -36,8 +37,8 @@ export function getRoom(timeoutMs = 20000) {
 const r2 = (v) => Math.round(v * 100) / 100;
 const r3 = (v) => Math.round(v * 1000) / 1000;
 const KINDS = ['pass', 'dig', 'set', 'free', 'attack', 'leave'];
-const ANIM = ['idle', 'ready', 'walk', 'run', 'pass', 'set', 'approach', 'jump', 'spike', 'block', 'toss', 'serve', 'dive', 'celebrate', 'sad', 'bench'];
-const LASTK = ['', 'serve', 'pass', 'dig', 'set', 'free', 'spike', 'tip', 'block'];
+const ANIM = ['idle', 'ready', 'walk', 'run', 'pass', 'set', 'approach', 'jump', 'spike', 'block', 'toss', 'serve', 'dive', 'celebrate', 'sad', 'bench', 'dump']; // [dump] appended: indices stay stable
+const LASTK = ['', 'serve', 'pass', 'dig', 'set', 'free', 'spike', 'tip', 'block', 'dump']; // [dump]
 
 // ---------------------------------------------------------------- snapshots
 export function encodeSnap(st, acks = {}, events = [], evSeq = 0) {
@@ -61,6 +62,8 @@ export function encodeSnap(st, acks = {}, events = [], evSeq = 0) {
     stt: st.stats,
     ev, es: evSeq - ev.length + 1,
     ts: r2(st.ts ?? 1), pl: st.play, rc: st.rally.crossed || 0,   // set slow motion, play calls
+    rd: st.rally.dump ? [st.rally.dump.pid, r3(st.rally.dump.hitAt), r2(st.rally.dump.hy)] : 0, // [dump] a setter committed to a second-ball attack
+    sv: [st.rally.svJump ? 1 : 0, r2(serveContactH(st)), r2(b.ts || 0)], // [jumpserve] serve type, contact height, ball topspin
   };
   // stay well inside the 4 KiB message limit
   while (JSON.stringify(snap).length > 3500 && snap.ev.length) { snap.ev.shift(); snap.es++; }
@@ -90,6 +93,8 @@ export function applySnap(m, snap, now) {
   b.visible = sb[6] !== 0; b.touchTeam = num(sb[7], -1); b.touches = num(sb[8]); b.lastId = num(sb[9], -1);
   b.lastKind = LASTK[num(sb[10])] || ''; b.heldBy = num(sb[11], -1) >= 0 ? num(sb[11]) : null;
   st.rally.set = Array.isArray(snap.rs) ? { team: num(snap.rs[0]), hitter: num(snap.rs[1]), hitAt: num(snap.rs[2]), hx: num(snap.rs[3]), hy: num(snap.rs[4]), hz: num(snap.rs[5]), jumpAt: num(snap.rs[6], null) } : null;
+  st.rally.dump = Array.isArray(snap.rd) && st.players[num(snap.rd[0], -1)] ? { pid: num(snap.rd[0]), hitAt: num(snap.rd[1]), hy: num(snap.rd[2]) } : null; // [dump]
+  if (Array.isArray(snap.sv)) { st.rally.svJump = snap.sv[0] === 1; st.rally.svH = clamp(num(snap.sv[1], 3), 1, 5); b.ts = clamp(num(snap.sv[2]), 0, 20); } else b.ts = 0; // [jumpserve]
   st.rally.next = Array.isArray(snap.rn) ? { pid: num(snap.rn[0], -1), kind: KINDS[num(snap.rn[1])] || 'pass', team: num(snap.rn[2]), touchNo: num(snap.rn[3], 1), h: num(snap.rn[4]) } : null;
   snap.p.slice(0, st.players.length).forEach((a, i) => {
     if (!Array.isArray(a)) return;
@@ -143,8 +148,9 @@ export function extrapolate(m, now) {
   const tb = live ? Math.min(0.32, dt + (m.rtt / 2) * ts) : 0;
   st.t = m.last.t + tb;
   b.x = L.x + L.vx * tb; b.z = L.z + L.vz * tb;
-  b.y = L.y + L.vy * tb - 0.5 * G * tb * tb;
-  b.vy = L.vy - G * tb;
+  const g = G + (L.ts || 0); // [jumpserve] topspin
+  b.y = L.y + L.vy * tb - 0.5 * g * tb * tb;
+  b.vy = L.vy - g * tb;
   if (b.y < BALL_R) { b.y = BALL_R; }
 }
 
@@ -162,10 +168,12 @@ const tsOf = (m) => Math.max(0.05, Math.min(1, num(m.st.ts, 1)));
 export function makeInputSender() {
   const c = { a: 0, j: 0, s: 0, l: 0, err: undefined, seq: 0 };
   const calls = { pl: null, c: null, dive: null };
+  let svt = null; // [jumpserve] absolute Float / Jump choice
   return {
+    serveType(t) { svt = t === 'jump' ? 1 : t === 'float' ? 0 : null; }, // [jumpserve]
     press(kind, err, sx, sy) {
       if (kind === 'action') { c.a++; c.err = err; c.aim = Number.isFinite(sx) && Number.isFinite(sy) ? [r2(sx), r2(sy)] : null; }
-      else if (kind === 'jump') c.j++;
+      else if (kind === 'jump') { c.j++; c.je = err; } // [dump] a jump press can be a timed dump tip
       else if (kind === 'dive') calls.dive = [(calls.dive?.[0] || 0) + 1, r2(sx ?? 0), r2(sy ?? 0)];
       else if (kind === 'switch') c.s++;
       else if (kind === 'lock') c.l++;
@@ -176,9 +184,11 @@ export function makeInputSender() {
       c.seq++;
       const pk = { k: c.seq, sx: r2(sx), sy: r2(sy), a: c.a, j: c.j, s: c.s, l: c.l, e: c.err === undefined ? null : r3(c.err), cs: r3(cs) };
       if (c.aim) pk.aim = c.aim;
+      if (Number.isFinite(c.je)) pk.je = r3(c.je); // [dump]
       if (calls.pl) pk.pl = calls.pl;
       if (calls.c) pk.c = calls.c;
       if (calls.dive) pk.dive = calls.dive;
+      if (svt !== null) pk.sv = svt; // [jumpserve]
       return pk;
     },
   };
@@ -203,11 +213,12 @@ export function makeInputReader() {
           out.actionSy = Math.max(-1, Math.min(1, num(L.aim[1])));
         }
       }
-      if (num(L.j) > seen.j) out.jump = true;
+      if (num(L.j) > seen.j) { out.jump = true; if (Number.isFinite(L.je)) out.jumpErr = Math.max(-1, Math.min(1, L.je)); } // [dump]
       if (num(L.s) > seen.s) out.switch = true;
       if (num(L.l) > seen.l) out.lock = true;
       seen = { a: num(L.a), j: num(L.j), s: num(L.s), l: num(L.l) };
       readCalls(L, out, callSeen);
+      if (L.sv === 1 || L.sv === 0) out.svt = L.sv === 1 ? 'jump' : 'float'; // [jumpserve]
       if (Array.isArray(L.dive) && num(L.dive[0]) > callSeen.dive) {
         callSeen.dive = L.dive[0];
         out.dive = true;

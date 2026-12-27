@@ -42,7 +42,7 @@ const FORE = 0.43;           // elbow to fingertips (hand marker)
 
 /** Animation names this module understands (anything else falls back to idle). */
 export const ANIMS = ['idle', 'ready', 'walk', 'run', 'pass', 'set', 'approach', 'jump', 'spike',
-  'block', 'toss', 'serve', 'dive', 'celebrate', 'sad', 'bench'];
+  'block', 'toss', 'serve', 'dive', 'celebrate', 'sad', 'bench', 'dump', 'sit']; // [dump] [bench] 'sit': renderer-only seated pose
 
 const KEYS = ['pelvisY', 'pelvisRX', 'lift', 'spineRX', 'spineRY', 'spineRZ', 'neckRX', 'neckRY',
   'hipLX', 'hipLZ', 'hipRX', 'hipRZ', 'kneeL', 'kneeR', 'shLX', 'shLZ', 'shRX', 'shRZ', 'elL', 'elR'];
@@ -343,6 +343,28 @@ const POSES = {
     o.shRZ = 0.08;
     o.elL = o.elR = 0.15;
   },
+  // [dump] setter dump: up from a jump-set look, the left hand flicks the ball over the net while the
+  // right hand stays up (the fake); legs tucked as in a jump.
+  dump(o, t, a) {
+    const k = sstep(0, 0.12, t);               // the flick
+    const rel = sstep(0.22, 0.45, t);          // arms come down for the landing
+    o.shLX = lerp(lerp(3.15, 2.55, k), 1.2, rel);
+    o.shLZ = lerp(-0.05, -0.2, k);
+    o.elL = lerp(lerp(1.05, 0.05, k), 0.5, rel);
+    o.shRX = lerp(lerp(2.75, 0.95, k), 0.8, rel);   // the right hand drops away: one hand only
+    o.shRZ = lerp(0.12, 0.3, k);
+    o.elR = lerp(lerp(1.1, 0.9, k), 0.7, rel);
+    o.spineRY = -0.3 * k * (1 - rel);          // left shoulder leads
+    o.spineRZ = 0.12 * k * (1 - rel);
+    o.spineRX = lerp(0.1, -0.12, k);
+    o.neckRX = lerp(0.55, 0.25, k);
+    o.neckRY = 0.2 * k;
+    if (a.air) {
+      o.hipLX = 0.35; o.kneeL = 0.75; o.hipRX = 0.15; o.kneeR = 0.45;
+    } else {
+      crouch(o, 0.3);
+    }
+  },
   bench(o, t, a) {
     POSES.idle(o, t, a);
     const v = a.variant % 3;
@@ -369,14 +391,29 @@ const POSES = {
       }
     }
   },
+  // [bench] seated on the team bench (renderer only, bench.js). The pinned feet lift the pelvis to
+  // seat height. a.sitVar picks the posture; a.benchMood 'clap' | 'down' | 'lean' overrides the arms.
+  sit(o, t, a) { // [bench]
+    const v = (a.sitVar ?? a.variant) % 4, sw = Math.sin(t * 1.3 + a.seed); // [bench]
+    o.hipLX = o.hipRX = 1.52; o.kneeL = o.kneeR = 1.42; o.hipLZ = -0.13; o.hipRZ = 0.13; // [bench]
+    o.spineRX = -0.1 + 0.02 * sw; o.neckRX = 0.06; o.shLZ = -0.1; o.shRZ = 0.1; // [bench]
+    if (v === 0) { o.shLX = o.shRX = 0.72; o.elL = o.elR = 0.6; o.shLZ = 0.02; o.shRZ = -0.02; } // [bench] hands on the knees
+    else if (v === 1) { o.shLX = o.shRX = 0.75; o.shLZ = 0.35; o.shRZ = -0.35; o.elL = o.elR = 1.9; } // [bench] arms crossed
+    else if (v === 2) { o.spineRX = -0.45; o.neckRX = 0.42; o.shLX = o.shRX = 0.95; o.shLZ = 0.12; o.shRZ = -0.12; o.elL = o.elR = 1.75; } // [bench] elbows on the knees
+    else { o.spineRX = 0.1; o.shLX = o.shRX = -0.42; o.shLZ = -0.28; o.shRZ = 0.28; o.elL = o.elR = 0.08; } // [bench] leaning back on the hands
+    const m = a.benchMood; // [bench]
+    if (m === 'clap') { o.spineRX = -0.2; o.shLX = o.shRX = 1.05; o.shLZ = 0.4; o.shRZ = -0.4; o.elL = o.elR = 1.25 + 0.28 * Math.sin(t * 15 + a.seed); } // [bench]
+    else if (m === 'down') { o.spineRX = -0.62; o.neckRX = -0.3; o.shLX = o.shRX = 0.9; o.shLZ = 0.05; o.shRZ = -0.05; o.elL = o.elR = 1.2; } // [bench]
+    else if (m === 'lean') { o.spineRX = -0.4; o.neckRX = 0.4; o.shLX = o.shRX = 0.8; o.elL = o.elR = 0.7; } // [bench] watching the rally
+  }, // [bench]
 };
 
 // how quickly a new animation takes over (seconds)
-const BLEND = { spike: 0.06, serve: 0.06, block: 0.08, jump: 0.08, set: 0.1, pass: 0.1, dive: 0.1,
-  run: 0.18, walk: 0.2, idle: 0.25, bench: 0.3, ready: 0.15 };
+const BLEND = { dump: 0.05, spike: 0.06, serve: 0.06, block: 0.08, jump: 0.08, set: 0.1, pass: 0.1, dive: 0.1,
+  run: 0.18, walk: 0.2, idle: 0.25, bench: 0.3, ready: 0.15, sit: 0.45 }; // [bench] sit
 // how much the head turns to follow the ball
 const LOOK = { idle: 1, ready: 1, walk: 0.8, run: 0.6, pass: 1, set: 1, approach: 0.8, jump: 0.9,
-  spike: 0.5, block: 0.8, toss: 0.7, serve: 0.4, dive: 0.3, celebrate: 0, sad: 0, bench: 0.8 };
+  spike: 0.5, block: 0.8, toss: 0.7, serve: 0.4, dive: 0.3, celebrate: 0, sad: 0, bench: 0.8, dump: 0.6, sit: 0.75 }; // [bench] sit
 // ---------------------------------------------------------------------------
 // Look: "Sunset Arcade" toy athletes (STYLE.md). Chunky, about 5.5 heads tall: a big round head with
 // two dot eyes, mitten hands, big shoes, thick limbs; cel-shaded flat colours with an ink hull.
@@ -755,7 +792,7 @@ export class Athlete {
     this.variant = Math.abs(Math.floor(this.seed * 7.31)) % 6;
     const low = o.detail === 'low';
 
-    LOD = low ? 0.62 : 1;
+    LOD = low ? (Number(o.lod) > 0 ? clamp(Number(o.lod), 0.3, 1) : 0.62) : 1; // [bench] o.lod: coarser models for the seated reserves
     const G = buildParts(look, colors);
     LOD = 1;
     const M = mats();
