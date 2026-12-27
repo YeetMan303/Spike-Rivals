@@ -2,6 +2,7 @@
 // drills, staff), Market (trades, free agents, scouting + draft) and Office (board, finances, jobs).
 import { RATING_KEYS, RATING_LABELS, PALETTE, JERSEY_STYLES, JERSEY_STYLE_NAMES } from '../../data/teams.js';
 import { el, card, stat, tag, li, bar, ovr, chip, jersey, pct, moneyLines, RATING_ICON, POS_LONG } from './widgets.js';
+import { renderDeals } from './deals.js'; // [deals]
 import { subBar } from './league.js';
 
 const SLOT_POS = { S: 'S', OH1: 'OH', MB1: 'MB', OPP: 'OPP', OH2: 'OH', MB2: 'MB', L: 'L' };
@@ -343,6 +344,14 @@ function officeTab(ctx, main, hub) {
   const jc = card('Job offers', [el('p', 'cr-dim', jobs.length ? `${jobs.length} club${jobs.length > 1 ? 's want' : ' wants'} to talk.` : 'Win big and other clubs will call.')]);
   if (jobs.length) jc.appendChild(el('div', 'cr-acts', [B('See offers', 'primary', () => ctx.jobOffers())]));
   grid.appendChild(jc);
+  // [deals] club partners: kit sponsor, endorsements, media days, the training centre they pay for
+  main.appendChild(el('div', 'cr-h', [el('h2', '', 'Partners')]));
+  const dg = el('div', 'cr-grid two');
+  main.appendChild(dg);
+  try {
+    renderDeals({ view: C.getDealsView(career), mode: 'coach', B, S: ctx.S, act: ctx.act, toast: ctx.toast, modal: ctx.modal, persist: ctx.persist, after: () => ctx.rerender(), fmt: C.formatMoney,
+      api: { sign: (id) => C.acceptSponsor(career, id), haggle: (id, a) => C.haggleSponsor(career, id, a), decline: (id) => C.declineSponsor(career, id), drop: (id) => C.dropSponsor(career, id), duty: (id, k) => C.setDealDuty(career, id, k), facility: () => C.buyFacility(career) } }, dg);
+  } catch (e) { console.error(e); }
 }
 
 export const coachTabs = { team: teamTab, train: trainTab, market: marketTab, office: officeTab };

@@ -391,7 +391,7 @@ test('no dead ends: advancing from any phase without user input always progresse
   const j = C.getJobOffers(p)[0];
   assert.ok(C.acceptJobOffer(p, j.id).ok);
   assert.equal(p.role, 'coach');
-  for (let i = 0; i < 40 && p.season < 3; i++) C.advanceWeek(p);
+  for (let i = 0; i < 50 && p.season < 3; i++) C.advanceWeek(p); // [intl] season 2 has an international event (+6 steps)
   assert.equal(p.season, 3);
   assert.ok(C.getHistory(p).playerCareer);
 });

@@ -6,6 +6,7 @@ import { isStarter, removeFromTeam } from './league.js';
 import { closeSeasonLine } from './players.js';
 import { addNews } from './inbox.js';
 import { hofScore } from './hof.js';
+import { trainMult as dealsTrainMult } from './deals.js'; // [deals] shoots and campaign days eat practice time
 
 const WEEK_BASE = 0.0078;
 const DRILL_BASE = 0.015;
@@ -22,7 +23,7 @@ function userItems(c) { return (c.role === 'player' && c.user.items) || {}; }
 
 export function staffMult(c, team) {
   const tier = c.role === 'coach' && team.id === c.userTeamId ? (c.user.staff?.assistant?.tier ?? 1) : team.staff.assistant;
-  return 0.9 + tier * 0.1;
+  return 0.9 + tier * 0.1 + (team.facility || 0) * 0.05; // [deals] team.facility: training centre bought with deal money
 }
 function trainerTier(c, team) {
   return c.role === 'coach' && team && team.id === c.userTeamId ? (c.user.staff?.trainer?.tier ?? 1) : (team ? team.staff.trainer : 1);
@@ -97,6 +98,7 @@ export function weeklyTraining(c) {
         const wl = u.workload === 'rest' ? { growth: 0.4, fatigue: -12, injury: 0.4 } : u.workload === 'extra' ? { growth: 1.55, fatigue: 9, injury: 1.8 } : { growth: 1, fatigue: 0, injury: 1 };
         gi = wl.growth; fat = wl.fatigue; injM = wl.injury;
         g *= 1 + 0.15 * (u.items?.trainer || 0);
+        g *= dealsTrainMult(c); // [deals]
         ww = u.focus && u.focus !== 'balanced' ? Object.fromEntries(RATING_KEYS.map((k) => [k, k === u.focus ? 3.4 : 0.6])) : Object.fromEntries(RATING_KEYS.map((k) => [k, 1]));
       }
       for (const k of RATING_KEYS) grow(p, k, g * gi * ww[k] * (0.7 + rnd(c) * 0.6));

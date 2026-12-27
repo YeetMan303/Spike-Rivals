@@ -154,6 +154,7 @@ async function runRole(role) {
   if (role === 'player') ok(await page.getByText('Save damaged').count() === 1, 'corrupt save slot shown as damaged (no crash)');
   await page.locator('.cr-slot.empty').first().click();
   await page.waitForTimeout(300);
+  await page.locator('.cr-choice[data-mode="Indoor league"]').click(); await page.waitForTimeout(300); // [sand] new careers pick Indoor league or Sand tour first
   if (role === 'coach') await page.locator('.cr-choice').nth(1).click();
   await tap(page, 'Quick · 1 set to 15');
   await shot(page, `${role}_new_land`);
@@ -236,7 +237,7 @@ async function runRole(role) {
     const buy = page.locator('.cr-li').getByRole('button', { name: /^(Buy|Upgrade)/ }).first();
     if (await buy.count()) { await buy.click(); await page.waitForTimeout(300); ok(true, 'shop button works'); }
     await page.locator('.cr-tab[data-tab="deals"]').click(); await page.waitForTimeout(200);
-    const sign = page.locator('.cr-li').getByRole('button', { name: 'Sign', exact: true }).first();
+    const sign = page.locator('.dl-deal.offer').getByRole('button', { name: 'Sign ✍️', exact: true }).first(); // [deals] brand-deal cards (js/career/ui/deals.js)
     if (await sign.count()) {
       await sign.click(); await page.waitForTimeout(300);
       const n = await page.evaluate(async () => { const C = await import('./js/career/index.js'); return C.getSponsors(C.load(1)).length; });

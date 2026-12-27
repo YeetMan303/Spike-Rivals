@@ -10,6 +10,8 @@ import * as progress from './progress.js';
 import * as market from './market.js';
 import * as pc from './playercareer.js';
 import * as cc from './coachcareer.js';
+import * as intl from './intl.js'; // [intl]
+import * as deals from './deals.js'; // [deals]
 
 const LOCK_RI = { S: 0, OH: 1, MB: 2, OPP: 3, L: 6 };
 const STAGE_LABEL = { regular: 'Regular season', qf: 'Quarter-final', sf: 'Semi-final', final: 'Championship Final' };
@@ -516,6 +518,7 @@ function endSeason(c) {
   if (c.history.seasons.length > 60) c.history.seasons.splice(0, c.history.seasons.length - 60);
   c.phase = 'offseason-review';
   if (c.role === 'player') pc.seasonEnd(c, aw); else cc.seasonEnd(c, aw);
+  deals.seasonEnd(c, aw); // [deals] last bonuses, key terms (missed = cut), renewals
 }
 
 export function finishLabel(c, teamId) {
@@ -547,6 +550,7 @@ export function startNextSeason(c) {
   makeSchedule(c);
   market.makeDraftClass(c);
   if (c.role === 'player') pc.seasonStart(c); else cc.seasonStart(c);
+  if (c.role === 'coach') deals.seasonStart(c); // [deals] (player: pc.seasonStart calls it)
   addNews(c, 'league', `Season ${c.season} of the ${c.league.name} is about to start.`, 'info', []);
 }
 
@@ -567,7 +571,8 @@ export function advanceWeek(c) {
     if (phase === 'regular') {
       if (c.week >= REGULAR_WEEKS) { c.week++; startPlayoffs(c); } else c.week++;
     } else afterPlayoffWeek(c);
-  } else if (phase === 'offseason-review') {
+  } else if ((phase === 'offseason-review' || phase === intl.INTL_PHASE) && intl.intlStep(c)) { // [intl] the international event opens / plays a round
+  } else if (phase === 'offseason-review' || phase === intl.INTL_PHASE) { // [intl] (was: phase === 'offseason-review')
     progress.offseasonAging(c);
     market.startDraft(c);
   } else if (phase === 'offseason-draft') {
@@ -579,6 +584,7 @@ export function advanceWeek(c) {
     market.finishFreeAgency(c);
     startNextSeason(c);
   }
+  intl.afterAdvance(c, phase); // [intl] weekly World Ranking snapshot, the national-team cut, countries for new players
   const idx = before ? c.news.findIndex((n) => n.id === before) + 1 : 0;
   const events = c.news.slice(idx).map((n) => ({ kind: n.kind, text: n.text, tone: n.tone }));
   return { ok: true, events, phase: c.phase };
@@ -589,6 +595,7 @@ function weekly(c) {
   progress.weeklyFinances(c);
   market.weeklyMarket(c);
   if (c.role === 'player') pc.weekly(c); else cc.weekly(c);
+  deals.weekly(c); // [deals] duties, followers, bonuses, offers, press
   for (const t of teamList(c)) {
     if (t.id === c.userTeamId && c.role === 'coach') {
       const ch = repairLineup(c, t);

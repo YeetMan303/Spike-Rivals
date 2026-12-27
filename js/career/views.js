@@ -10,6 +10,7 @@ import { formatMoney } from './format.js';
 import { hofBreakdown, hofLabel } from './hof.js';
 import { getEvents } from './events.js';
 import { drillsPerWeek } from './coachcareer.js';
+import { hubAlerts as dealsAlerts } from './deals.js'; // [deals]
 
 export { formatMoney };
 
@@ -90,7 +91,7 @@ export function getHub(c) {
       };
       if (me.injury) alerts.push({ kind: 'injury', text: `You are injured: ${injuryText(me)}` });
       if (team && !starting && c.phase === 'regular') alerts.push({ kind: 'lineup', text: 'You are not in the starting lineup. Train hard and earn coach trust.' });
-      if (u.sponsorOffers.length) alerts.push({ kind: 'sponsor', text: `${u.sponsorOffers.length} sponsor offer${u.sponsorOffers.length > 1 ? 's' : ''} waiting`, action: 'sponsors' });
+      alerts.push(...dealsAlerts(c)); // [deals] offers waiting + this week's brand work
       if (me.contract.years <= 1 && c.phase === 'regular') alerts.push({ kind: 'contract', text: 'Contract year: play well, your next deal depends on it.' });
     }
     if (u.offers.length) { alerts.unshift({ kind: 'offer', text: `${u.offers.length} contract offer${u.offers.length > 1 ? 's' : ''} to decide`, action: 'offers' }); actions.push({ id: 'offers', label: 'Review offers', primary: !team }); }
@@ -117,6 +118,7 @@ export function getHub(c) {
       if (lowE.length) alerts.push({ kind: 'lineup', text: `Tired starters: ${lowE.map((p) => p.name).join(', ')}. Ease the training or rest them.` });
       const exp = rosterOf(c, team.id).filter((p) => p.expiring);
       if (exp.length) alerts.push({ kind: 'contract', text: `${exp.length} expiring contract${exp.length > 1 ? 's' : ''}: re-sign or lose them`, action: 'contracts' });
+      alerts.push(...dealsAlerts(c)); // [deals] club partner offers + media days
       if (team.roster.length < 12 || team.roster.length > 16) alerts.push({ kind: 'roster', text: `Roster has ${team.roster.length} players (12 to 16 allowed). It will be fixed for you before the season.` });
       if (b < 30) alerts.push({ kind: 'board', text: 'The board is close to making a change. Win now.' });
       if (c.phase === 'regular' && c.week === TRADE_DEADLINE_WEEK) alerts.push({ kind: 'roster', text: 'Trade deadline is this week.' });
@@ -239,11 +241,13 @@ export function getFinances(c) {
   if (c.role === 'player') {
     const u = c.user, me = userPlayer(c);
     const sp = u.sponsors.reduce((s, x) => s + x.perSeason, 0);
-    return { cash: u.cash, cashLabel: formatMoney(u.cash), salary: me ? me.contract.salary : 0, sponsorIncome: sp, careerEarnings: u.careerEarnings,
+    const de = u.deals?.earned || { season: 0, career: 0 }; // [deals]
+    return { cash: u.cash, cashLabel: formatMoney(u.cash), salary: me ? me.contract.salary : 0, sponsorIncome: sp, careerEarnings: u.careerEarnings, dealsSeason: de.season, dealsCareer: de.career, // [deals]
       seasonIncome: u.seasonIncome, seasonExpenses: u.seasonExpenses, netWorthLabel: formatMoney(u.cash),
       lines: [
         { label: 'Salary', value: me ? formatMoney(me.contract.salary) + ' / season' : '-' },
         { label: 'Sponsors', value: formatMoney(sp) + ' / season' },
+        { label: 'Brand deals this season', value: formatMoney(de.season) }, // [deals] incl. bonuses and royalties
         { label: 'Agent fee', value: `${Math.round(AGENT_FEE[u.items.agent] * 100)}%` },
         { label: 'Earned this season', value: formatMoney(u.seasonIncome) },
         { label: 'Spent this season', value: formatMoney(u.seasonExpenses) },

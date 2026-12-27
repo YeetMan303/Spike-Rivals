@@ -173,6 +173,8 @@ export function createRenderer(canvas, opts = {}) {
   let athletes = [];      // index = player id (team * 7 + roster index)
   let teamsKey = null;
   let venue = 'indoor';   // 'beach' for the 2v2 mode (state.cfg.beach); 'coliseum' for cfg.venue === 'coliseum' [coliseum]
+  let finalsOn = false; // [sand] beach venue dressed as the Tour Finals stadium
+  let brands = null, brandsKey = '', brandsRef; // [deals] career brand gear + boards from state.cfg.brands (renderer only)
 
   const referee = new Athlete({ team: REF_TEAM, player: REF_PLAYER, libero: false, bodyMaterial, seed: 3.3 });
   referee.setShadows(TIERS[quality].shadows);
@@ -271,6 +273,7 @@ export function createRenderer(canvas, opts = {}) {
         let player = roster[i] || { num: i + 1, look: {} };
         if (venue === 'beach') player = beachLook(player);
         const id = t * 7 + i;
+        if (brands && t === 0) player = withGear(player, id); // [deals]
         const a = new Athlete({
           team,
           player,
@@ -289,6 +292,30 @@ export function createRenderer(canvas, opts = {}) {
     bench.setTeams(venue === 'beach' ? null : teams, quality); // [bench] seated reserves (none on the beach)
     colis.setTeams(teams); // [coliseum] fan colours, card stunts
     teamsKey = keyOf(teams);
+  }
+
+  // [deals] Sponsor gear: shoe colours, kit patch, headband, wristband on your athlete; a coach's kit sponsor on the whole team.
+  function withGear(player, id) {
+    let p = player;
+    if (brands.team && brands.team.patch) p = { ...p, patch: brands.team.patch };
+    const g = brands.player;
+    if (g && id === g.pid) {
+      const look = { ...(p.look || {}) };
+      if (g.shoe) { look.shoe = g.shoe.upper; look.shoeStripe = g.shoe.stripe; look.shoeSole = g.shoe.sole; }
+      if (g.headband) look.headband = g.headband;
+      if (g.wristband) look.wristband = g.wristband;
+      p = { ...p, look, patch: g.patch || p.patch };
+    }
+    return p;
+  }
+  function syncBrands(b) { // [deals] rebuild the kits and redraw the board strip only when the brands change
+    if (b === brandsRef) return; // same cfg object as last frame: nothing to do (no per-frame cost)
+    brandsRef = b;
+    const k = b ? JSON.stringify(b) : '';
+    if (k === brandsKey) return;
+    brandsKey = k; brands = b || null;
+    teamsKey = null;
+    try { arena.parts.setBrandBoards?.(brands ? brands.boards : null); } catch { /* boards are decoration */ }
   }
 
   // Beach kit: tank tops, no kneepads, bare feet.
@@ -327,6 +354,7 @@ export function createRenderer(canvas, opts = {}) {
     fx.handle(events);
     for (const e of events) if (e && e.type === 'point') { excite = 1; bench.onPoint(e.team); } // [bench] the benches react
     for (const e of events) if (e && e.type === 'match' && venue === 'coliseum') colis.celebrate({ team: e.team }); // [coliseum] the final is won
+    for (const e of events) if (e && e.type === 'match' && venue === 'beach' && finalsOn) arena.beachCelebrate?.(); // [sand] Tour Finals won: confetti over the court
   }
 
   function updateCamera(state, view, dt) {
@@ -393,9 +421,12 @@ export function createRenderer(canvas, opts = {}) {
 
     if (state) {
       setVenue(state.cfg?.beach ? 'beach' : (state.cfg?.venue === 'coliseum' ? 'coliseum' : 'indoor')); // [coliseum] cfg.venue
+      finalsOn = !!(state.cfg?.beach && state.cfg?.venue === 'finals'); arena.setBeachFinals?.(finalsOn); // [sand] the sand tour's Tour Finals stadium
+      colis.setTitles?.(state.cfg?.eventTitle, state.cfg?.eventSub); arena.setBeachTitle?.(finalsOn ? state.cfg?.eventTitle : null); // [intl] event name on the banners (default: unchanged)
       arena.setNetHeight(netHeight(state.cfg?.division));
     }
     if (state) { const big = !!(state.cfg && state.cfg.bigCourt && !state.cfg.beach); if (arena.courtSize && arena.courtSize.big !== big) { arena.setCourtSize(big, big ? 5.4 : 4.5, big ? 10.8 : 9, big ? 1 + 2 * (10.8 - 1) / 8 : 3); refState.x = REF_STAND.x + arena.courtSize.standDx; } }
+    if (state) syncBrands(state.cfg && state.cfg.brands); // [deals]
     if (state && Array.isArray(state.teams)) {
       const k = keyOf(state.teams);
       if (k !== teamsKey) setTeams(state.teams);

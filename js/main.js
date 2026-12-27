@@ -582,7 +582,7 @@ function tick(dt, nowS) {
   playsHud(st, myPid, labels);
   controls.setLabels(labels);
   controls.setLocked(!!(myPid >= 0 && st.humans[myPid]?.lock && game.mode === 'team'));
-  if (st.phase === 'over' && st.phaseT > (game.career && st.cfg?.venue === 'coliseum' ? 6 : 2.5) && !game.overShown) showOver(); // [career] the final lingers for the coliseum celebration
+  if (st.phase === 'over' && st.phaseT > (game.career && (st.cfg?.venue === 'coliseum' || st.cfg?.venue === 'finals') ? 6 : 2.5) && !game.overShown) showOver(); // [career] the final lingers for the coliseum celebration [sand] and the Tour Finals
 }
 const stripEdges = (raw) => { const o = {}; for (const [k, r] of Object.entries(raw)) o[k] = r ? { sx: r.sx, sy: r.sy } : r; return o; };
 

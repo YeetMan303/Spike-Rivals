@@ -878,7 +878,11 @@ function stepBall(state, rng, dt) {
   if (b.heldBy !== null) return;
   // remember where the current flight started (any change of velocity other than gravity is a new launch)
   const pv = b._pv;
-  if (!pv || Math.abs(b.vx - pv.vx) > 1e-6 || Math.abs(b.vz - pv.vz) > 1e-6 || Math.abs(b.vy - pv.vy) > 1e-6) b.launch = { x: b.x, y: b.y, z: b.z, vx: b.vx, vy: b.vy, vz: b.vz, t: state.t, ts: b.ts || 0 }; // [jumpserve] ts
+  if (!pv || Math.abs(b.vx - pv.vx) > 1e-6 || Math.abs(b.vz - pv.vz) > 1e-6 || Math.abs(b.vy - pv.vy) > 1e-6) {
+    const w = state.cfg.wind; // [sand] sand-tour wind: a small push on every new flight (stays ballistic, so predictions hold)
+    if (w && state.phase === 'rally' && b.y > 0.4) { b.vx += +w.x || 0; b.vz += +w.z || 0; } // [sand]
+    b.launch = { x: b.x, y: b.y, z: b.z, vx: b.vx, vy: b.vy, vz: b.vz, t: state.t, ts: b.ts || 0 }; // [jumpserve] ts
+  }
   // an online player's ball: hold the floor call briefly so their press can still arrive
   if (state.phase === 'rally' && state.rally.holdUntil && state.t < state.rally.holdUntil) {
     b.vx = 0; b.vy = 0; b.vz = 0; b.y = BALL_R; b._pv = { vx: 0, vy: 0, vz: 0 };

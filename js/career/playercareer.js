@@ -11,6 +11,7 @@ import { maybeEvent, expireEvents } from './events.js';
 import { hofBreakdown, hofLabel } from './hof.js';
 import { retirePlayer } from './progress.js';
 import * as cc from './coachcareer.js';
+import * as deals from './deals.js'; // [deals] brand deals live in deals.js (shared with the sand tour and the coach role)
 
 export { getEvents, chooseEvent } from './events.js';
 
@@ -176,19 +177,7 @@ export function afterUserMatch(c, f, res) {
   }
 }
 
-function sponsorWeekly(c) {
-  const u = c.user;
-  let income = 0;
-  for (const s of u.sponsors) income += Math.round(s.perSeason / REGULAR_WEEKS);
-  // conditions: reputation floor
-  for (const s of [...u.sponsors]) {
-    if (u.reputation < s.minReputation - 6) {
-      u.sponsors = u.sponsors.filter((x) => x !== s);
-      addNews(c, 'sponsor', `${s.brand} end your deal: your reputation fell below what they need.`, 'bad', [], { user: true });
-    }
-  }
-  return income;
-}
+function sponsorWeekly(c) { return deals.collectWeekly(c); } // [deals] weekly deal money + signature royalties (terms and cuts: deals.js)
 
 function statRate(c, me, stat) {
   const s = me.stats.season;
@@ -196,33 +185,7 @@ function statRate(c, me, stat) {
   return MATCH_RATE[stat][me.pos] * (0.75 + (ovr(me) - 55) / 60);
 }
 
-function makeSponsorOffer(c) {
-  const u = c.user;
-  const me = userPlayer(c);
-  const tiers = SPONSOR_TIERS.filter((t) => u.reputation >= t.minRep);
-  let tier = tiers[tiers.length - 1];
-  if (tiers.length > 1 && chance(c, 0.35)) tier = tiers[tiers.length - 2];
-  const taken = new Set([...u.sponsors.map((s) => s.brand), ...u.sponsorOffers.map((s) => s.brand)]);
-  const brands = BRANDS.filter((b) => !taken.has(b.brand));
-  if (!brands.length) return null;
-  const b = pick(c, brands);
-  const boost = 1 + AGENT_BOOST[u.items.agent];
-  const perSeason = roundTo((tier.pay[0] + rnd(c) * (tier.pay[1] - tier.pay[0])) * boost, 1000);
-  const statOpts = Object.keys(MATCH_RATE).filter((k) => MATCH_RATE[k][me.pos] >= 0.8);
-  const stat = chance(c, 0.15) ? 'wins' : pick(c, statOpts);
-  const left = Math.max(6, REGULAR_WEEKS - Math.max(0, c.week));
-  const target = stat === 'wins' ? rint(c, 12, 16) : Math.max(3, Math.round(statRate(c, me, stat) * (c.phase === 'regular' ? left : REGULAR_WEEKS) * (0.95 + rnd(c) * 0.3) + (stat !== 'wins' ? me.stats.season[stat] || 0 : 0)));
-  const offer = {
-    id: nextId(c, 's'), brand: b.brand, category: b.category, tagline: b.tagline, tier: tier.id, tierLabel: tier.label,
-    perSeason, seasons: rint(c, 1, 2), minReputation: tier.minRep,
-    exclusive: ['shoes', 'drink', 'phone', 'apparel'].includes(b.category),
-    bonus: { stat, target, money: roundTo(perSeason * 0.4, 1000) },
-    expires: c.week + 3, season: c.season,
-  };
-  u.sponsorOffers.push(offer);
-  addNews(c, 'sponsor', `${b.brand} (${tier.label.toLowerCase()} deal) want you: ${formatMoney(perSeason)} a season.`, 'good', [], { user: true });
-  return offer;
-}
+// [deals] makeSponsorOffer moved to deals.makeOffer (tiers, duties, terms, haggling).
 
 function maybeTradeUser(c) {
   const u = c.user;
@@ -266,9 +229,7 @@ export function weekly(c) {
   // reputation drifts toward what your level and titles earn you
   const repTarget = clamp((ovr(me) - 50) * 2.3 + me.awards.length * 2 + (starting ? 4 : -6), 5, 95);
   u.reputation = r2(clamp(u.reputation + (repTarget - u.reputation) * 0.03, 0, 100));
-  // sponsor offers
-  u.sponsorOffers = u.sponsorOffers.filter((o) => o.season === c.season && o.expires >= c.week);
-  if (u.sponsorOffers.length < 3 && chance(c, 0.1 + u.reputation / 400 + u.items.agent * 0.03)) makeSponsorOffer(c);
+  // [deals] sponsor offers, duties and terms: deals.weekly (called from season.js after this)
   // story events
   expireEvents(c);
   maybeEvent(c, 0.4);
@@ -280,17 +241,7 @@ export function seasonEnd(c, aw) {
   const me = userPlayer(c);
   if (!me) return;
   const team = userTeam(c);
-  // sponsor bonuses and renewals
-  for (const s of [...u.sponsors]) {
-    const have = s.bonus.stat === 'wins' ? teamWins(c, me.teamId) : me.stats.season[s.bonus.stat] || 0;
-    if (have >= s.bonus.target) {
-      u.cash += s.bonus.money; u.seasonIncome += s.bonus.money; u.careerEarnings += s.bonus.money;
-      addNews(c, 'sponsor', `${s.brand} bonus hit: ${have} ${STAT_LABEL[s.bonus.stat]} (target ${s.bonus.target}). +${formatMoney(s.bonus.money)}.`, 'good', [], { user: true });
-    } else addNews(c, 'sponsor', `${s.brand} bonus missed: ${have}/${s.bonus.target} ${STAT_LABEL[s.bonus.stat]}.`, 'bad', [], { user: true });
-    s.seasonsLeft--;
-    if (s.seasonsLeft <= 0) { u.sponsors = u.sponsors.filter((x) => x !== s); addNews(c, 'sponsor', `Your ${s.brand} deal has ended.`, 'info', [], { user: true }); }
-    else { const tgt = s.bonus.stat === 'wins' ? s.bonus.target : Math.round(s.bonus.target * 1.03); s.bonus.target = tgt; }
-  }
+  // [deals] sponsor bonuses, key terms and renewals: deals.seasonEnd (called from season.js)
   // awards bump reputation
   const mine = me.awards.filter((a) => a.season === c.season).map((a) => a.award);
   if (mine.length) {
@@ -316,7 +267,7 @@ export function seasonStart(c) {
     if (u.cash >= cost) { u.cash -= cost; u.seasonExpenses += cost; addNews(c, 'story', `Season upkeep paid: ${formatMoney(cost)} (trainer, nutrition).`, 'info', [], { user: true }); }
     else { for (const it of SHOP_ITEMS) if (it.upkeep) u.items[it.id] = 0; addNews(c, 'story', 'You could not cover your trainer and chef this season. They are gone.', 'bad', [], { user: true }); }
   }
-  u.sponsorOffers = [];
+  deals.seasonStart(c); // [deals] (was: u.sponsorOffers = []) renewal offers wait into the new season
   c.events = [];
   if (u.tradeRequest) u.tradeRequest.week = 5;
 }
@@ -381,47 +332,11 @@ export function requestTrade(c) {
   return { ok: true, text: deadlinePassed ? 'The deadline has passed: they will move you in the offseason.' : 'They will look for a deal in the next few weeks.' };
 }
 
-// ------------------------------------------------------------------ sponsors
-function sponsorView(c, s, active) {
-  const me = userPlayer(c);
-  const conflict = !active && s.exclusive && c.user.sponsors.find((x) => x.category === s.category && x.exclusive);
-  const prog = active && me ? `${s.bonus.stat === 'wins' ? teamWins(c, me.teamId) : me.stats.season[s.bonus.stat] || 0}/${s.bonus.target} ${STAT_LABEL[s.bonus.stat]}` : null;
-  return {
-    id: s.id, brand: s.brand, category: s.category, tagline: s.tagline, tier: s.tierLabel, perSeason: s.perSeason, perSeasonLabel: formatMoney(s.perSeason),
-    seasons: active ? s.seasonsLeft : s.seasons, seasonsLeft: active ? s.seasonsLeft : undefined,
-    bonus: { ...s.bonus, text: `${s.bonus.target} ${STAT_LABEL[s.bonus.stat]} this season: +${formatMoney(s.bonus.money)}` },
-    minReputation: s.minReputation, exclusive: s.exclusive, conflict: conflict ? `You already rep ${conflict.brand} (${s.category}, exclusive)` : null,
-    progress: prog,
-  };
-}
-export function getSponsorOffers(c) { return c.role === 'player' ? c.user.sponsorOffers.map((s) => sponsorView(c, s, false)) : []; }
-export function getSponsors(c) { return c.role === 'player' ? c.user.sponsors.map((s) => { const v = sponsorView(c, s, true); delete v.seasonsLeft; v.seasonsLeft = s.seasonsLeft; return v; }) : []; }
-export function acceptSponsor(c, offerId) {
-  if (c.role !== 'player') return { ok: false, reason: 'Player role only' };
-  const u = c.user;
-  const o = u.sponsorOffers.find((x) => x.id === offerId);
-  if (!o) return { ok: false, reason: 'That offer expired' };
-  if (u.reputation < o.minReputation) return { ok: false, reason: `They want reputation ${o.minReputation}+` };
-  const clash = u.sponsors.find((x) => x.category === o.category && (x.exclusive || o.exclusive));
-  if (clash) return { ok: false, reason: `You already rep a ${o.category} brand (${clash.brand}). Drop it first.` };
-  if (u.sponsors.length >= 5) return { ok: false, reason: 'Five sponsors is the limit. Drop one first.' };
-  u.sponsorOffers = u.sponsorOffers.filter((x) => x !== o);
-  const s = { ...o, seasonsLeft: o.seasons };
-  delete s.expires;
-  u.sponsors.push(s);
-  addNews(c, 'sponsor', `You signed with ${o.brand}: ${formatMoney(o.perSeason)} a season.`, 'good', [], { user: true });
-  return { ok: true };
-}
-export function dropSponsor(c, sponsorId) {
-  if (c.role !== 'player') return { ok: false, reason: 'Player role only' };
-  const u = c.user;
-  const s = u.sponsors.find((x) => x.id === sponsorId);
-  if (!s) return { ok: false, reason: 'No such deal' };
-  u.sponsors = u.sponsors.filter((x) => x !== s);
-  u.reputation = r2(clamp(u.reputation - 2, 0, 100));
-  addNews(c, 'sponsor', `You ended your deal with ${s.brand}.`, 'info', [], { user: true });
-  return { ok: true };
-}
+// ------------------------------------------------------------------ sponsors [deals] (all in deals.js now)
+export function getSponsorOffers(c) { return c.role === 'player' ? deals.getOffers(c) : []; }
+export function getSponsors(c) { return c.role === 'player' ? deals.getActive(c) : []; }
+export function acceptSponsor(c, offerId) { return c.role === 'player' ? deals.signDeal(c, offerId) : { ok: false, reason: 'Player role only' }; }
+export function dropSponsor(c, sponsorId) { return c.role === 'player' ? deals.dropDeal(c, sponsorId) : { ok: false, reason: 'Player role only' }; }
 
 // ------------------------------------------------------------------ shop
 export function getShop(c) {

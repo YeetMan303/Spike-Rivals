@@ -4,6 +4,7 @@ import { PLAYER_EVENTS, COACH_EVENTS } from './data.js';
 import { injure } from './progress.js';
 import { addNews } from './inbox.js';
 import { formatMoney } from './format.js';
+import { pressFx, buzzFx } from './deals.js'; // [deals] brand-image story events
 
 const MAX_PENDING = 2;
 
@@ -36,7 +37,7 @@ export function maybeEvent(c, p = 0.38) {
 }
 
 const FX_LABEL = { morale: 'morale', rep: 'reputation', trust: 'coach trust', energy: 'energy', form: 'form', chem: 'chemistry',
-  board: 'board confidence', fans: 'fans', teamMorale: 'team morale', starMorale: 'star morale', mateMorale: 'their morale', fatigue: 'team fatigue', jumpBoost: 'team jump' };
+  board: 'board confidence', fans: 'fans', teamMorale: 'team morale', starMorale: 'star morale', mateMorale: 'their morale', fatigue: 'team fatigue', jumpBoost: 'team jump', press: 'brand mood', buzz: 'followers' }; // [deals] press, buzz
 function hintFor(c, fx) {
   const parts = [];
   for (const [k, v] of Object.entries(fx || {})) {
@@ -78,6 +79,8 @@ function applyFx(c, ev, fx) {
     else if (k === 'fatigue') { for (const p of rosterOf(c, team.id)) p.energy = r2(clamp(p.energy - v, 0, 100)); say(-v, 'team energy'); }
     else if (k === 'jumpBoost') { team.jumpBoost = r2(clamp((team.jumpBoost || 0) + v, 0, 0.3)); out.push('+ team jump this season'); }
     else if (k === 'injuryRisk' && me && !me.injury && chance(c, v)) { injure(c, me, rint(c, 1, 2)); out.push('You tweaked something: injured'); }
+    else if (k === 'press') out.push(...pressFx(c, v)); // [deals]
+    else if (k === 'buzz') out.push(...buzzFx(c, v)); // [deals]
   }
   return out;
 }

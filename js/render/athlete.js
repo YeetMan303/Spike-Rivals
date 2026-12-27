@@ -27,7 +27,7 @@
 
 import * as THREE from '../../lib/three.module.min.js';
 import { mat, mergeParts } from './geo.js';
-import { makeCanvas, toTexture, readable } from './textures.js';
+import { makeCanvas, toTexture, readable, brandMark } from './textures.js'; // [deals] brandMark
 import { toonMaterial, outlineMaterial, watchOutline, PALETTE } from './toon.js';
 
 /** Skin tones 0..5, light to deep (same values as the team builder). */
@@ -603,10 +603,12 @@ function buildParts(look, colors) {
       // sock
       { geo: new THREE.CylinderGeometry(0.072, 0.068, 0.12, segs(10)), matrix: mat([0, -0.36, 0]), color: '#FFF4E0' },
       // big toy shoe: rounded upper, heel, thick sole in the team accent
-      { geo: ellipsoid(0.084, 0.058, 0.16, 12, 7), matrix: mat([0, -0.425, -0.06]), color: '#FFF4E0' },
-      { geo: ellipsoid(0.078, 0.064, 0.078, 9, 6), matrix: mat([0, -0.418, 0.03]), color: '#FFF4E0' },
-      { geo: new THREE.CylinderGeometry(1, 1, 0.03, segs(14)), matrix: mat([0, -0.465, -0.05], [0, 0, 0], [0.09, 1, 0.17]), color: colors.sole },
+      // [deals] look.shoe / look.shoeSole / look.shoeStripe: a sponsor's shoe (same merged mesh: no extra draw call)
+      { geo: ellipsoid(0.084, 0.058, 0.16, 12, 7), matrix: mat([0, -0.425, -0.06]), color: look.shoe || '#FFF4E0' },
+      { geo: ellipsoid(0.078, 0.064, 0.078, 9, 6), matrix: mat([0, -0.418, 0.03]), color: look.shoe || '#FFF4E0' },
+      { geo: new THREE.CylinderGeometry(1, 1, 0.03, segs(14)), matrix: mat([0, -0.465, -0.05], [0, 0, 0], [0.09, 1, 0.17]), color: look.shoeSole || colors.sole },
     );
+    if (look.shoeStripe) G.shin.push({ geo: ellipsoid(0.093, 0.026, 0.115, 10, 4), matrix: mat([0, -0.428, -0.055], [0.38, 0, 0]), color: look.shoeStripe, noOutline: true }); // [deals] the brand's swoosh-free stripe
   }
   G.torso = torsoGeometry();
 
@@ -752,9 +754,31 @@ function toonJersey(team, player, libero, small) {
     g.strokeText(num, FRONT + 4, 128);
     g.fillText(num, FRONT + 4, 128);
   }
+  if (player && player.patch && player.patch.word) drawPatch(g, player.patch); // [deals] sponsor on the back (under the number) and the chest
   const tex = toTexture(c, { mipmaps: !small });
   tex.anisotropy = 4;
   return tex;
+}
+
+/** [deals] Kit sponsor patch: an ink-edged sticker strip in the brand colours with its word and mark. */
+function drawPatch(g, pt) {
+  const word = String(pt.word).toUpperCase().slice(0, 12);
+  const strip = (cx, cy, w, h, px) => {
+    g.save();
+    g.fillStyle = INK;
+    g.beginPath(); g.roundRect ? g.roundRect(cx - w / 2 - 4, cy - h / 2 - 4, w + 8, h + 8, 10) : g.rect(cx - w / 2 - 4, cy - h / 2 - 4, w + 8, h + 8); g.fill();
+    g.fillStyle = pt.main || '#3B2A7A';
+    g.beginPath(); g.roundRect ? g.roundRect(cx - w / 2, cy - h / 2, w, h, 7) : g.rect(cx - w / 2, cy - h / 2, w, h); g.fill();
+    brandMark(g, pt.mark, cx - w / 2 + h * 0.55, cy, h * 0.32, readable(pt.main || '#3B2A7A', pt.text || '#FFF4E0'), pt.main);
+    g.fillStyle = readable(pt.main || '#3B2A7A', pt.text || '#FFF4E0');
+    g.textAlign = 'center'; g.textBaseline = 'middle';
+    let f = px; g.font = `800 ${f}px ${NUM_FONT}`;
+    while (f > 10 && g.measureText(word).width > w - h * 1.2) { f -= 2; g.font = `800 ${f}px ${NUM_FONT}`; }
+    g.fillText(word, cx + h * 0.28, cy + 1);
+    g.restore();
+  };
+  strip(BACK, 222, 170, 34, 26);
+  strip(FRONT + 4, 192, 120, 26, 18);
 }
 
 // ---------------------------------------------------------------------------

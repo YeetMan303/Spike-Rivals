@@ -7,7 +7,7 @@
 
 import * as THREE from '../../lib/three.module.min.js';
 import { mat, mergeParts, floorRects, inkMaterial, addOutline } from './geo.js';
-import { makeCanvas, toTexture, rng, toonRamp, PAL, endDecalTexture } from './textures.js';
+import { makeCanvas, toTexture, rng, toonRamp, PAL, endDecalTexture, bannerTexture } from './textures.js'; // [sand] bannerTexture for the Tour Finals
 
 export const BEACH_COURT = { halfW: 4, halfL: 8, netW: 8.5, postX: 4.75 };
 
@@ -320,17 +320,185 @@ export function buildBeachVenue({ anisotropy = 4, roomZ = 25 } = {}) {
   const anchorMesh = new THREE.Mesh(keep(mergeParts(anchors)), vcMat);
   group.add(anchorMesh);
 
+  // [sand] the Tour Finals dressing (sand career's season championship): upper decks full of fans, light towers,
+  // pennants and giant TOUR FINALS boards. Hidden unless setFinals(true).
+  const finals = finalsDressing(keep, outline, shadowCasters); // [sand]
+  group.add(finals.group); // [sand]
+
   function setShadows(on) { for (const m of shadowCasters) m.castShadow = on; }
   function setInks(on) { for (const o of inks) o.visible = on; }
 
-  function dispose() { for (const d of disposables) if (d && d.dispose) d.dispose(); }
+  function dispose() { for (const d of disposables) if (d && d.dispose) d.dispose(); finals.dispose(); } // [sand] finals crowd
 
   // waves roll along and the foam washes up and back a little
   function update(t) {
+    if (finals.group.visible) finals.update(t); // [sand]
     shore.position.z = SHORE_Z + 1.2 + 0.3 * Math.sin(t * 0.55);
     waveTex.offset.x = (t * 0.003) % 1;
     waveTex.offset.y = (t * 0.01) % 1;
   }
 
-  return { group, setShadows, setInks, update, dispose };
+  return { group, setShadows, setInks, update, dispose, setFinals: (on) => { finals.group.visible = !!on; }, celebrate: () => finals.celebrate(), setFinalsTitle: (t) => finals.setTitle(t) }; // [sand] setFinals, celebrate [intl] setFinalsTitle
+}
+
+// ---------------------------------------------------------------- [sand] Tour Finals stadium dressing
+// A temporary beach stadium around the regular stands: two tall upper decks along the sides, a big far-end deck with the
+// TOUR FINALS boards, four light towers with sun-yellow lamp heads, and strings of pennants. Fans are rounded beans in
+// palette colours that bounce (cheap: one instanced mesh for bodies, one for heads).
+function finalsDressing(keep, outline, shadowCasters) {
+  const group = new THREE.Group();
+  group.name = 'beach-finals';
+  group.visible = false;
+  const r = rng(808);
+  const vc = keep(toon({ vertexColors: true }));
+  const parts = [];
+  const seats = [];
+  const ROWS = 7, STEP = 0.9, RISE = 0.62, BASE = 3.0;
+  const riserCols = [PAL.indigoHi, '#33236C'];
+  // side upper decks (behind the teal stands) and the far-end deck
+  for (const sx of [-1, 1]) {
+    for (let i = 0; i < ROWS; i++) {
+      const x = sx * (15.4 + i * STEP), top = BASE + i * RISE;
+      parts.push({ geo: new THREE.BoxGeometry(STEP, top, 30), matrix: mat([x, top / 2, -1]), color: riserCols[i % 2] });
+      parts.push({ geo: new THREE.BoxGeometry(0.1, 0.06, 30), matrix: mat([x - sx * (STEP / 2 - 0.05), top + 0.02, -1]), color: i % 2 ? PAL.sun : PAL.coral });
+      for (let k = 0; k < 34; k++) if (r() < 0.9) seats.push({ x: x + (r() - 0.5) * 0.1, y: top, z: -15.5 + (k + 0.5) * (29 / 34), rot: sx < 0 ? Math.PI / 2 : -Math.PI / 2 });
+    }
+  }
+  for (let i = 0; i < ROWS; i++) {
+    const z = -(21.2 + i * STEP), top = BASE + i * RISE;
+    parts.push({ geo: new THREE.BoxGeometry(30, top, STEP), matrix: mat([0, top / 2, z]), color: riserCols[i % 2] });
+    parts.push({ geo: new THREE.BoxGeometry(30, 0.06, 0.1), matrix: mat([0, top + 0.02, z + STEP / 2 - 0.05]), color: i % 2 ? PAL.sun : PAL.coral });
+    for (let k = 0; k < 34; k++) if (r() < 0.9) seats.push({ x: -14.5 + (k + 0.5) * (29 / 34), y: top, z: z + (r() - 0.5) * 0.1, rot: 0 });
+  }
+  // light towers: ink-outlined poles with a lamp frame
+  const lamps = [];
+  for (const [x, z] of [[-18.5, -19.5], [18.5, -19.5], [-18.5, 12], [18.5, 12]]) {
+    parts.push({ geo: new THREE.CylinderGeometry(0.22, 0.32, 15, 8), matrix: mat([x, 7.5, z]), color: PAL.cream });
+    parts.push({ geo: new THREE.BoxGeometry(3.4, 1.6, 0.5), matrix: mat([x, 15.4, z], [0, Math.atan2(-x, -z), 0]), color: PAL.ink });
+    lamps.push([x, z]);
+  }
+  const decks = new THREE.Mesh(keep(mergeParts(parts)), vc);
+  for (const pp of parts) pp.geo.dispose();
+  shadowCasters.push(decks);
+  group.add(decks);
+  outline(decks);
+  // lamp faces glow sun yellow (unlit)
+  const lampMat = keep(new THREE.MeshBasicMaterial({ color: PAL.sun, toneMapped: false }));
+  const lampGeo = keep(new THREE.PlaneGeometry(3.0, 1.25));
+  for (const [x, z] of lamps) {
+    const m = new THREE.Mesh(lampGeo, lampMat);
+    m.position.set(x, 15.4, z);
+    m.lookAt(0, 0, -3);
+    m.translateZ(0.27);
+    group.add(m);
+  }
+  // giant boards: above the far deck and atop both side decks
+  const tex = keep(bannerTexture('TOUR FINALS'));
+  const bMat = keep(new THREE.MeshBasicMaterial({ map: tex, toneMapped: false }));
+  const far = new THREE.Mesh(keep(new THREE.PlaneGeometry(20, 5)), bMat);
+  far.position.set(0, BASE + ROWS * RISE + 3.2, -(21.2 + ROWS * STEP) + 0.2);
+  group.add(far);
+  const sideGeo = keep(new THREE.PlaneGeometry(14, 3.5));
+  for (const sx of [-1, 1]) {
+    const b = new THREE.Mesh(sideGeo, bMat);
+    b.position.set(sx * (15.4 + ROWS * STEP), BASE + ROWS * RISE + 2.2, -1);
+    b.rotation.y = sx < 0 ? Math.PI / 2 : -Math.PI / 2;
+    group.add(b);
+  }
+  // the TOUR FINALS board over the far courtside boards, and a printed mat on the sand behind the far end line
+  const farBoard = new THREE.Mesh(keep(new THREE.PlaneGeometry(12, 3)), bMat);
+  farBoard.position.set(0, 2.45, -15.35);
+  group.add(farBoard);
+  const matMesh = new THREE.Mesh(keep(new THREE.PlaneGeometry(13, 3.25).rotateX(-Math.PI / 2)), keep(toon({ map: tex })));
+  matMesh.position.set(0, 0.004, -(BEACH_COURT.halfL + 3.4));
+  matMesh.receiveShadow = true;
+  matMesh.renderOrder = 2;
+  group.add(matMesh);
+  // pennant strings over the side stands
+  const flagParts = [];
+  const flagCols = [PAL.coral, PAL.sun, PAL.teal, PAL.cream];
+  for (const sx of [-1, 1]) {
+    for (let k = 0; k < 26; k++) {
+      const z = -14 + k * 1.1, sag = Math.sin((k / 25) * Math.PI) * 0.8;
+      const tri = new THREE.ConeGeometry(0.28, 0.6, 3);
+      flagParts.push({ geo: tri, matrix: mat([sx * 12.6, 6.4 - sag, z], [Math.PI, 0, 0]), color: flagCols[k % 4] });
+    }
+  }
+  const flags = new THREE.Mesh(keep(mergeParts(flagParts)), vc);
+  for (const pp of flagParts) pp.geo.dispose();
+  group.add(flags);
+  // the fans
+  const fanCols = [PAL.coral, PAL.sun, PAL.teal, PAL.cream, '#FF8A5C', '#8FE3D6', '#FFE58A', PAL.coral];
+  const skin = ['#f6d7c3', '#e8b896', '#d29a6e', '#a86e45', '#7a4b2c', '#4f2f1c'];
+  const bodyGeo = keep(new THREE.CapsuleGeometry(0.2, 0.28, 1, 6).translate(0, 0.38, 0));
+  const headGeo = keep(new THREE.SphereGeometry(0.15, 6, 5).translate(0, 0.84, 0));
+  const fanMat = keep(toon({ color: '#FFFFFF' }));
+  const n = seats.length;
+  const bodies = new THREE.InstancedMesh(bodyGeo, fanMat, n), heads = new THREE.InstancedMesh(headGeo, fanMat, n);
+  bodies.frustumCulled = false; heads.frustumCulled = false;
+  const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), v = new THREE.Vector3(), sc = new THREE.Vector3(1, 1, 1), up = new THREE.Vector3(0, 1, 0);
+  const col = new THREE.Color();
+  const ph = new Float32Array(n);
+  seats.forEach((s, i) => {
+    q.setFromAxisAngle(up, s.rot);
+    m4.compose(v.set(s.x, s.y, s.z), q, sc);
+    bodies.setMatrixAt(i, m4); heads.setMatrixAt(i, m4);
+    bodies.setColorAt(i, col.set(fanCols[Math.floor(r() * fanCols.length)]));
+    heads.setColorAt(i, col.set(skin[Math.floor(r() * skin.length)]));
+    ph[i] = r() * Math.PI * 2;
+  });
+  bodies.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  heads.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  group.add(bodies, heads);
+  // celebration confetti over the court (celebrate(): about 7 s)
+  const NC = 260;
+  const confGeo = keep(new THREE.PlaneGeometry(0.16, 0.24));
+  const confMat = keep(new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, toneMapped: false }));
+  const conf = new THREE.InstancedMesh(confGeo, confMat, NC);
+  conf.frustumCulled = false; conf.visible = false;
+  const cp = [];
+  for (let i = 0; i < NC; i++) { cp.push({ x: (r() - 0.5) * 16, y: 6 + r() * 9, z: (r() - 0.5) * 22, sp: 1.2 + r() * 1.3, ph: r() * 6.28, w: 1 + r() * 3 }); conf.setColorAt(i, col.set([PAL.coral, PAL.sun, PAL.teal, PAL.cream][i % 4])); }
+  group.add(conf);
+  let celT = null, celPending = false;
+  const e3 = new THREE.Euler();
+  function updateConfetti(t) {
+    if (celPending) { celT = t; celPending = false; conf.visible = true; }
+    if (celT === null) return;
+    const k = t - celT;
+    if (k > 7.5) { conf.visible = false; celT = null; return; }
+    for (let i = 0; i < NC; i++) {
+      const c = cp[i];
+      const y = c.y - k * c.sp;
+      const yy = y > 0.05 ? y : 0.05;
+      e3.set(t * c.w + c.ph, t * c.w * 0.7, 0);
+      q.setFromEuler(e3);
+      m4.compose(v.set(c.x + Math.sin(t * 1.7 + c.ph) * 0.4, yy, c.z), q, sc);
+      conf.setMatrixAt(i, m4);
+    }
+    conf.instanceMatrix.needsUpdate = true;
+  }
+  let lastT = -1;
+  function update(t) {
+    updateConfetti(t);
+    if (t - lastT < 1 / 30) return; // the bounce runs at 30 Hz
+    lastT = t;
+    const ba = bodies.instanceMatrix.array, ha = heads.instanceMatrix.array;
+    for (let i = 0; i < n; i++) {
+      const y = seats[i].y + Math.max(0, Math.sin(t * 3.2 + ph[i])) * 0.16;
+      ba[i * 16 + 13] = y; ha[i * 16 + 13] = y;
+    }
+    bodies.instanceMatrix.needsUpdate = true; heads.instanceMatrix.needsUpdate = true;
+  }
+  // [intl] the boards can carry another event's name (cfg.eventTitle, e.g. the national beach event's medal matches)
+  let titleNow = null, titleTex = null;
+  const setTitle = (t) => {
+    const want = t ? String(t).toUpperCase().slice(0, 32) : null;
+    if (want === titleNow) return;
+    titleNow = want;
+    if (titleTex) { titleTex.dispose(); titleTex = null; }
+    if (want) titleTex = bannerTexture(want);
+    bMat.map = titleTex || tex; bMat.needsUpdate = true;
+    matMesh.material.map = titleTex || tex; matMesh.material.needsUpdate = true;
+  };
+  return { group, update, celebrate: () => { celPending = true; }, setTitle, dispose: () => { bodies.dispose(); heads.dispose(); conf.dispose(); if (titleTex) titleTex.dispose(); } }; // [intl] setTitle
 }

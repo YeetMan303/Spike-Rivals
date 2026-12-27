@@ -71,6 +71,13 @@ function sticker(g, text, x, y, px, o = {}) {
   g.restore();
 }
 const cupWord = () => `${brandWord()} CUP`;
+// [intl] configurable titles (cfg.eventTitle / cfg.eventSub via renderer -> setTitles). Defaults: the club final.
+const TITLE = { title: 'CHAMPIONSHIP FINAL', sub: null };
+const RETITLE = []; // { draw, tex } of every texture that shows a title (redrawn by setTitles)
+const titleT = () => TITLE.title;
+const cupT = () => TITLE.sub || cupWord();
+const txt = (x) => (typeof x === 'function' ? x() : x);
+const retitled = (tex, draw) => { RETITLE.push({ tex, draw }); return tex; };
 
 /** The championship cup emblem: indigo medallion, gold ring, spike band, original two-handled cup, star. */
 function cupEmblem(g, x, y, r) {
@@ -131,8 +138,9 @@ function cupFreeZoneTexture() {
     g.translate(W / 2, cy);
     if (flip) g.rotate(Math.PI);
     spikeBand(g, 0, 0.45 * ppm, 19 * ppm, 1.15 * ppm, -SPIKE_ANGLE * 0.55, { shadow: 0.16 * ppm });
-    sticker(g, 'CHAMPIONSHIP', -5.75 * ppm, 0.15 * ppm, 0.74 * ppm, { rot: -0.09, fill: GOLD.gold });
-    sticker(g, 'FINAL', 5.6 * ppm, -0.55 * ppm, 1.15 * ppm, { rot: -0.09, fill: GOLD.gold });
+    const words = titleT().split(' '), zb = words.length > 1 ? words.pop() : '', za = words.join(' '); // [intl] 'CHAMPIONSHIP' / 'FINAL' by default
+    sticker(g, za, -5.75 * ppm, 0.15 * ppm, 0.74 * ppm * Math.min(1, 12 / Math.max(1, za.length)), { rot: -0.09, fill: GOLD.gold });
+    sticker(g, zb, 5.6 * ppm, -0.55 * ppm, 1.15 * ppm * Math.min(1, 5 / Math.max(1, zb.length)), { rot: -0.09, fill: GOLD.gold });
     cupEmblem(g, 0, 0.05 * ppm, 2.05 * ppm);
     g.restore();
   };
@@ -155,7 +163,7 @@ function cupFreeZoneTexture() {
     end(2.55 * ppm, false);
     end(H - 2.55 * ppm, true);
   };
-  return liveTexture(c, draw);
+  return retitled(liveTexture(c, draw), draw); // [intl]
 }
 
 /** Courtside boards in championship dress (scrolls, same UV layout as the arena's adBoardTexture). */
@@ -164,11 +172,11 @@ function cupBoardTexture() {
   const c = makeCanvas(W, H);
   const g = c.getContext('2d');
   const segs = [
-    { t: 'CHAMPIONSHIP FINAL', bg: PAL.ink, fg: GOLD.gold },
-    { t: cupWord(), bg: GOLD.gold, fg: PAL.ink },
+    { t: titleT, bg: PAL.ink, fg: GOLD.gold }, // [intl] titleT / cupT: configurable
+    { t: cupT, bg: GOLD.gold, fg: PAL.ink },
     { t: 'SIDE OUT', bg: PAL.indigo, fg: PAL.cream },
     { t: brandWord(), bg: PAL.coral, fg: PAL.cream },
-    { t: 'CHAMPIONSHIP FINAL', bg: PAL.ink, fg: GOLD.gold },
+    { t: titleT, bg: PAL.ink, fg: GOLD.gold },
     { t: 'DIG DEEP', bg: PAL.teal, fg: PAL.ink },
   ];
   const sw = W / segs.length;
@@ -183,13 +191,14 @@ function cupBoardTexture() {
       g.strokeStyle = GOLD.gold; g.lineWidth = 3; g.stroke();
       spikeBand(g, x0 + 58, H / 2, 46, 34, 0, { edge: 4 });
       g.save();
-      g.font = font(Math.min(66, (sw - 140) / Math.max(5, s.t.length * 0.56)));
+      const t = txt(s.t); // [intl]
+      g.font = font(Math.min(66, (sw - 140) / Math.max(5, t.length * 0.56)));
       g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = s.fg;
-      g.fillText(s.t, x0 + sw / 2 + 34, H / 2 + 4);
+      g.fillText(t, x0 + sw / 2 + 34, H / 2 + 4);
       g.restore();
     });
   };
-  const tex = liveTexture(c, draw);
+  const tex = retitled(liveTexture(c, draw), draw); // [intl]
   tex.wrapS = THREE.RepeatWrapping;
   return tex;
 }
@@ -199,8 +208,8 @@ function ribbonTexture() {
   const W = 2048, H = 96;
   const c = makeCanvas(W, H);
   const g = c.getContext('2d');
-  const words = ['CHAMPIONSHIP FINAL', '★', cupWord(), '★', 'SERVE · SET · SPIKE', '★'];
   const draw = () => {
+    const words = [titleT(), '★', cupT(), '★', 'SERVE · SET · SPIKE', '★']; // [intl] configurable titles
     g.fillStyle = PAL.ink; g.fillRect(0, 0, W, H);
     g.fillStyle = '#140B28'; g.fillRect(0, 8, W, H - 16);
     g.fillStyle = GOLD.gold; g.fillRect(0, 4, W, 4); g.fillRect(0, H - 8, W, 4);
@@ -219,7 +228,7 @@ function ribbonTexture() {
       x += ww;
     });
   };
-  const tex = liveTexture(c, draw);
+  const tex = retitled(liveTexture(c, draw), draw); // [intl]
   tex.wrapS = THREE.RepeatWrapping;
   return tex;
 }
@@ -235,11 +244,12 @@ function cupBannerTexture(word, sub) {
     g.fillStyle = PAL.indigo; g.fillRect(22, 22, W - 44, H - 44);
     spikeBand(g, W * 0.55, H * 0.66, W * 1.3, 64, -SPIKE_ANGLE * 0.45, { shadow: 8 });
     cupEmblem(g, 130, H / 2, 100);
-    const px = Math.min(128, (W - 330) / Math.max(4, word.length * 0.6));
-    sticker(g, word, 250 + (W - 290) / 2, H / 2 - (sub ? 22 : 4), px, { rot: -0.035, fill: GOLD.gold });
-    if (sub) sticker(g, sub, 250 + (W - 290) / 2, H / 2 + 62, 46, { rot: -0.035 });
+    const wd = txt(word), sb = txt(sub); // [intl] word / sub may be functions (configurable titles)
+    const px = Math.min(128, (W - 330) / Math.max(4, wd.length * 0.6));
+    sticker(g, wd, 250 + (W - 290) / 2, H / 2 - (sb ? 22 : 4), px, { rot: -0.035, fill: GOLD.gold });
+    if (sb) sticker(g, sb, 250 + (W - 290) / 2, H / 2 + 62, Math.min(46, (W - 330) / Math.max(4, sb.length * 0.6)), { rot: -0.035 });
   };
-  return liveTexture(c, draw);
+  return retitled(liveTexture(c, draw), draw); // [intl]
 }
 
 /** Night sky dome: ink overhead, indigo, a low coral / magenta afterglow at the horizon. */
@@ -310,6 +320,7 @@ const BACK_OFF = UP_OFF + UPPER.rows * UPPER.step, BACK_Y = upperY(UPPER.rows - 
 const M = 128; // samples around the bowl (dense at the corners, where the plan curves)
 
 export function buildColiseum({ quality = 'high', anisotropy = 4, parts = {} } = {}) {
+  RETITLE.length = 0; TITLE.title = 'CHAMPIONSHIP FINAL'; TITLE.sub = null; // [intl] titles of this build
   const group = new THREE.Group();
   group.name = 'coliseum';
   group.visible = false;
@@ -646,10 +657,10 @@ export function buildColiseum({ quality = 'high', anisotropy = 4, parts = {} } =
     }
     return m;
   };
-  addBigBanner(cupBannerTexture('CHAMPIONSHIP FINAL'), 30, 7.5, 0, RIM_Y + 4.6, -backZ - 0.6);
-  addBigBanner(cupBannerTexture(cupWord(), 'CHAMPIONSHIP FINAL'), 30, 7.5, 0, RIM_Y + 4.6, backZ + 0.6);
-  addBigBanner(cupBannerTexture(brandWord(), 'THE FINAL'), 22, 5.5, -backX - 0.6, RIM_Y + 3.6, 0);
-  addBigBanner(cupBannerTexture(cupWord()), 22, 5.5, backX + 0.6, RIM_Y + 3.6, 0);
+  addBigBanner(cupBannerTexture(titleT), 30, 7.5, 0, RIM_Y + 4.6, -backZ - 0.6); // [intl] titleT / cupT: configurable (setTitles)
+  addBigBanner(cupBannerTexture(cupT, titleT), 30, 7.5, 0, RIM_Y + 4.6, backZ + 0.6);
+  addBigBanner(cupBannerTexture(brandWord(), () => TITLE.sub || 'THE FINAL'), 22, 5.5, -backX - 0.6, RIM_Y + 3.6, 0);
+  addBigBanner(cupBannerTexture(() => (TITLE.sub ? TITLE.title : cupWord())), 22, 5.5, backX + 0.6, RIM_Y + 3.6, 0);
   // rim flags (pennants) in palette colours
   const flagParts = [];
   const flagCols = [PAL.coral, PAL.sun, PAL.teal, GOLD.gold, PAL.cream];
@@ -783,7 +794,7 @@ export function buildColiseum({ quality = 'high', anisotropy = 4, parts = {} } =
       sticker(g, info.champ, W / 2, 158, Math.min(64, 760 / Math.max(6, info.champ.length)), { rot: -0.05 });
       cupEmblem(g, 60, 220, 40); cupEmblem(g, W - 60, 220, 40);
     } else {
-      sticker(g, 'CHAMPIONSHIP FINAL', W / 2, 38, 34, { fill: GOLD.gold });
+      sticker(g, titleT(), W / 2, 38, Math.min(34, 640 / Math.max(1, titleT().length)), { fill: GOLD.gold }); // [intl]
       const chip = (x, col) => { g.fillStyle = PAL.ink; g.fillRect(x - 4, 72, 98, 40); g.fillStyle = col; g.fillRect(x, 76, 90, 32); };
       chip(84, info.colA); chip(W - 178, info.colB);
       sticker(g, info.abA, 129, 92, 38); sticker(g, info.abB, W - 133, 92, 38);
@@ -1149,6 +1160,17 @@ export function buildColiseum({ quality = 'high', anisotropy = 4, parts = {} } =
     }
   }
 
+  /** [intl] Banner / board / jumbotron titles: (title, sub) for another event, () for the club final (default). */
+  function setTitles(title, sub) {
+    const t = title ? String(title).toUpperCase().slice(0, 32) : 'CHAMPIONSHIP FINAL';
+    const s = title && sub ? String(sub).toUpperCase().slice(0, 32) : null;
+    if (t === TITLE.title && s === TITLE.sub) return false;
+    TITLE.title = t; TITLE.sub = s;
+    for (const r of RETITLE) { r.draw(); r.tex.needsUpdate = true; }
+    screenKey = '';
+    return true;
+  }
+
   function dispose() {
     setActive(false);
     for (const d of disposables) if (d && d.dispose) d.dispose();
@@ -1156,7 +1178,7 @@ export function buildColiseum({ quality = 'high', anisotropy = 4, parts = {} } =
   }
 
   return {
-    group, fxGroup, setActive, setQuality, setTeams, update, celebrate, cameraOverride, dispose,
+    group, fxGroup, setActive, setQuality, setTeams, update, celebrate, cameraOverride, dispose, setTitles, // [intl] setTitles(title, sub)
     isActive: () => active, isCelebrating: () => cel.on, fanCount: NF, fanCounts: { low: bucketEnd[0], medium: bucketEnd[1], high: bucketEnd[2] },
   };
 }

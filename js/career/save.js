@@ -1,6 +1,9 @@
 // Spikeline career: save slots (localStorage, in-memory fallback), schema migration, fail-soft loading.
 import { SCHEMA_VERSION, PHASE_LABEL, T, P } from './state.js';
 import { emptyStats } from './players.js';
+import { ensureIntl } from './intl.js'; // [intl]
+import { migrateSand, sandSummary } from './beach/save.js'; // [sand] sand-tour careers share the slots
+import { ensureDeals } from './deals.js'; // [deals]
 
 export const KEY = (slot) => `spikeline.career.v1.slot${slot}`;
 export const SLOTS_N = 3;
@@ -26,7 +29,7 @@ function remove(key) { memory.delete(key); const s = store(); if (s) { try { s.r
 
 const validSlot = (n) => Number.isInteger(Number(n)) && n >= 1 && n <= SLOTS_N;
 
-export function serialize(career) { return JSON.stringify({ schemaVersion: SCHEMA_VERSION, savedAt: Date.now(), career }); }
+export function serialize(career) { try { ensureIntl(career); } catch { /* [intl] never block a save */ } return JSON.stringify({ schemaVersion: SCHEMA_VERSION, savedAt: Date.now(), career }); }
 export function deserialize(text) {
   try { const obj = JSON.parse(text); return migrate(obj); } catch { return null; }
 }
@@ -59,11 +62,12 @@ export function listSlots() {
     try { obj = JSON.parse(text); } catch { obj = null; }
     const c = obj ? migrate(obj) : null;
     if (!c) { out.push({ slot: n, empty: false, corrupt: true, summary: null }); continue; }
+    if (c.mode === 'sand') { out.push({ slot: n, empty: false, corrupt: false, summary: { ...sandSummary(c), savedAt: obj.savedAt || null } }); continue; } // [sand]
     const team = T(c, c.userTeamId);
     const me = P(c, c.userPlayerId);
     out.push({ slot: n, empty: false, corrupt: false, summary: {
       role: c.role, name: c.role === 'player' ? (me ? me.name : c.user.name) : c.user.coachName, teamName: team ? team.name : null,
-      season: c.season, week: c.week, phaseLabel: PHASE_LABEL[c.phase] || c.phase, savedAt: obj.savedAt || null, division: c.division } });
+      season: c.season, week: c.week, phaseLabel: PHASE_LABEL[c.phase] || c.phase, savedAt: obj.savedAt || null, division: c.division, mode: 'indoor', modeLabel: 'Indoor league', icon: '🏟️' } }); // [sand] mode, modeLabel, icon
   }
   return out;
 }
@@ -99,6 +103,7 @@ export function migrate(saveObj) {
     if (!saveObj || typeof saveObj !== 'object') return null;
     let c = saveObj.career && typeof saveObj.career === 'object' ? saveObj.career : saveObj;
     const v = Number(saveObj.schemaVersion ?? c.schemaVersion ?? 1);
+    if (c && c.mode === 'sand') return migrateSand(c, v, SCHEMA_VERSION); // [sand] sand-tour career (no mode field = indoor league)
     if (!c.league || typeof c.league !== 'object' || !c.league.teams || !c.league.players || !Array.isArray(c.league.order)) return null;
     if (!['player', 'coach'].includes(c.role)) return null;
     if (!Number.isFinite(c.rng) || !Number.isFinite(c.season)) return null;
@@ -109,6 +114,8 @@ export function migrate(saveObj) {
       for (const p of Object.values(c.league.players)) for (const s of (p.seasons || [])) if (s.starts === undefined) s.starts = s.matches || 0;
     }
     defaults(c);
+    ensureIntl(c); // [intl] countries + international state for saves made before international play
+    try { ensureDeals(c); } catch { /* [deals] old sponsor records -> brand deals (defaults); never block a load */ }
     // sanity: every team id in order exists, every roster id exists
     for (const id of c.league.order) { const t = c.league.teams[id]; if (!t || !Array.isArray(t.roster)) return null; t.roster = t.roster.filter((pid) => c.league.players[pid]); }
     c.schemaVersion = SCHEMA_VERSION;

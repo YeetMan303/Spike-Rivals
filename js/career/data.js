@@ -48,25 +48,87 @@ export const COACH_LAST = ['Ashcombe', 'Brightman', 'Calloway', 'Dunmore', 'Ever
   'Ingram', 'Jessup', 'Kingsley', 'Lockwood', 'Merriweather', 'Northcott', 'Oakes', 'Pennington', 'Radcliffe', 'Sterling',
   'Thackeray', 'Underhill', 'Vance', 'Whitcombe'];
 
-// Sponsor brands (invented). category = exclusivity group.
+// [deals] Brand list (ALL invented: names, colours, marks and taglines). The one list every career mode uses (indoor player,
+// sand tour, coach) and the 3D match reads (shoes, kit patch, headband, courtside boards). category = exclusivity group
+// (one brand per category). colors: main = panel/shoe colour, text = readable word colour on main, accent = stripe/sole.
+// mark = the little logo glyph drawn on boards and patches (bolt, star, ring, wave, chevron, drop, leaf, spark).
+// word = the short name on boards and patches. roles: who the brand signs (default player: indoor + sand).
 export const BRANDS = [
-  { brand: 'Bounce Theory', category: 'shoes', tagline: 'Land soft, jump loud' },
-  { brand: 'Leapline Kicks', category: 'shoes', tagline: 'Built for the approach' },
-  { brand: 'Fizzbolt', category: 'drink', tagline: 'Zap into the next set' },
-  { brand: 'Voltberry', category: 'drink', tagline: 'Berry fast energy' },
-  { brand: 'Splashline Hydration', category: 'drink', tagline: 'Sip. Serve. Repeat.' },
-  { brand: 'CrunchCloud Chips', category: 'snack', tagline: 'Crunch like a kill shot' },
-  { brand: 'Nimbus Nut Bars', category: 'snack', tagline: 'Fuel above the net' },
-  { brand: 'Orbitel Phones', category: 'phone', tagline: 'Always in range' },
-  { brand: 'Pocketspark Mobile', category: 'phone', tagline: 'Charge your game' },
-  { brand: 'Rivetta Motors', category: 'car', tagline: 'Drive like a quick set' },
-  { brand: 'Cobblestone Savings', category: 'finance', tagline: 'Steady as a libero' },
-  { brand: 'Brightvault Credit', category: 'finance', tagline: 'Bank on the block' },
-  { brand: 'Gritwear', category: 'apparel', tagline: 'Sweat-proof swagger' },
-  { brand: 'Hushbeat Audio', category: 'audio', tagline: 'Hear the crowd, not the noise' },
-  { brand: 'Taco Comet', category: 'food', tagline: 'Out of this world tacos' },
-  { brand: 'Joypulse Games', category: 'gaming', tagline: 'Press start on greatness' },
-  { brand: 'Tickwise Watches', category: 'watch', tagline: 'Timing is everything' },
+  { brand: 'Bounce Theory', word: 'BOUNCE', category: 'shoes', tagline: 'Land soft, jump loud', colors: { main: '#FF5A4E', text: '#FFF4E0', accent: '#1B1033' }, mark: 'chevron' },
+  { brand: 'Leapline Kicks', word: 'LEAPLINE', category: 'shoes', tagline: 'Built for the approach', colors: { main: '#19C3B1', text: '#1B1033', accent: '#FFD23F' }, mark: 'wave' },
+  { brand: 'Springtoe Athletic', word: 'SPRINGTOE', category: 'shoes', tagline: 'Every step a spring', colors: { main: '#FFD23F', text: '#1B1033', accent: '#E84D8A' }, mark: 'star' },
+  { brand: 'Fizzbolt', word: 'FIZZBOLT', category: 'drink', tagline: 'Zap into the next set', colors: { main: '#FFD23F', text: '#2A1B5C', accent: '#2A1B5C' }, mark: 'bolt' },
+  { brand: 'Voltberry', word: 'VOLTBERRY', category: 'drink', tagline: 'Berry fast energy', colors: { main: '#7B3FE4', text: '#FFF4E0', accent: '#FF5A4E' }, mark: 'drop' },
+  { brand: 'Splashline Hydration', word: 'SPLASHLINE', category: 'drink', tagline: 'Sip. Serve. Repeat.', colors: { main: '#2E8BFF', text: '#FFF4E0', accent: '#FFF4E0' }, mark: 'wave' },
+  { brand: 'CrunchCloud Chips', word: 'CRUNCHCLOUD', category: 'snack', tagline: 'Crunch like a kill shot', colors: { main: '#F28C28', text: '#1B1033', accent: '#FFF4E0' }, mark: 'ring' },
+  { brand: 'Nimbus Nut Bars', word: 'NIMBUS', category: 'snack', tagline: 'Fuel above the net', colors: { main: '#8A5A3B', text: '#FFF4E0', accent: '#FFD23F' }, mark: 'leaf' },
+  { brand: 'Halopip Phones', word: 'HALOPIP', category: 'phone', tagline: 'Always in range', colors: { main: '#1B1033', text: '#19C3B1', accent: '#19C3B1' }, mark: 'ring' },
+  { brand: 'Pocketspark Mobile', word: 'POCKETSPARK', category: 'phone', tagline: 'Charge your game', colors: { main: '#FF7A3D', text: '#1B1033', accent: '#1B1033' }, mark: 'spark' },
+  { brand: 'Rivetta Motors', word: 'RIVETTA', category: 'car', tagline: 'Drive like a quick set', colors: { main: '#C0262D', text: '#FFF4E0', accent: '#FFF4E0' }, mark: 'chevron' },
+  { brand: 'Cobblestone Savings', word: 'COBBLESTONE', category: 'finance', tagline: 'Steady as a libero', colors: { main: '#2F6B4F', text: '#FFF4E0', accent: '#FFD23F' }, mark: 'leaf' },
+  { brand: 'Brightvault Credit', word: 'BRIGHTVAULT', category: 'finance', tagline: 'Bank on the block', colors: { main: '#0F4C81', text: '#FFD23F', accent: '#FFD23F' }, mark: 'star' },
+  { brand: 'Gritwear', word: 'GRITWEAR', category: 'apparel', tagline: 'Sweat-proof swagger', colors: { main: '#2A1B5C', text: '#FFD23F', accent: '#FFD23F' }, mark: 'bolt' },
+  { brand: 'Netloom Apparel', word: 'NETLOOM', category: 'apparel', tagline: 'Woven for the rally', colors: { main: '#E84D8A', text: '#FFF4E0', accent: '#1B1033' }, mark: 'wave' },
+  { brand: 'Hushbeat Audio', word: 'HUSHBEAT', category: 'audio', tagline: 'Hear the crowd, not the noise', colors: { main: '#111111', text: '#FF5A4E', accent: '#FF5A4E' }, mark: 'ring' },
+  { brand: 'Taco Comet', word: 'TACO COMET', category: 'food', tagline: 'Out of this world tacos', colors: { main: '#FFB627', text: '#8C1C13', accent: '#C0262D' }, mark: 'star' },
+  { brand: 'Joypulse Games', word: 'JOYPULSE', category: 'gaming', tagline: 'Press start on greatness', colors: { main: '#9B5DE5', text: '#FFF4E0', accent: '#19C3B1' }, mark: 'spark' },
+  { brand: 'Tickwise Watches', word: 'TICKWISE', category: 'watch', tagline: 'Timing is everything', colors: { main: '#3B2A7A', text: '#FFF4E0', accent: '#FFD23F' }, mark: 'ring' },
+  // coach role only (personal endorsements; the fee goes into the club's facility fund)
+  { brand: 'Clipwise Tactics', word: 'CLIPWISE', category: 'coachapp', tagline: 'Draw it up. Win it.', colors: { main: '#19C3B1', text: '#1B1033', accent: '#1B1033' }, mark: 'chevron', roles: ['coach'] },
+  { brand: 'Courtwise Camps', word: 'COURTWISE', category: 'clinic', tagline: 'Where the next stars learn', colors: { main: '#FF5A4E', text: '#FFF4E0', accent: '#FFD23F' }, mark: 'star', roles: ['coach'] },
+  { brand: 'Sideline Supply Co.', word: 'SIDELINE', category: 'coachwear', tagline: 'Dressed for the timeout', colors: { main: '#2A1B5C', text: '#FFF4E0', accent: '#FF5A4E' }, mark: 'bolt', roles: ['coach'] },
+];
+/** [deals] Old brand names in saves made before a rename -> current name. */
+export const BRAND_ALIAS = { 'Orbitel Phones': 'Halopip Phones' };
+export const BRAND_BY_NAME = Object.fromEntries(BRANDS.map((b) => [b.brand, b]));
+
+// [deals] Brand-deal tiers (indoor money; the sand tour and the coach role scale these in js/career/deals.js).
+// slots = how many deals you can hold once this tier is open.
+export const DEAL_TIERS = [
+  { id: 'local', label: 'Local', icon: '🏘️', pay: [5000, 11000], slots: 3, sense: 0.6 },
+  { id: 'national', label: 'National', icon: '🏙️', pay: [13000, 28000], slots: 4, sense: 1 },
+  { id: 'global', label: 'Global', icon: '🌍', pay: [34000, 62000], slots: 4, sense: 1.3 },
+  { id: 'signature', label: 'Signature line', icon: '✨', pay: [105000, 150000], slots: 5, sense: 1.5 },
+];
+// [deals] What a brand asks of you. every = weeks between (sand: stops), energy = energy it costs, train = share of that
+// week's training lost, drill = drills it costs a coach that week, fans = follower bump when done.
+export const DEAL_DUTIES = {
+  post: { label: 'Social post', icon: '📱', every: 1, energy: 1, train: 0, fans: 0.004 },
+  appearance: { label: 'Store appearance', icon: '🤝', every: 2, energy: 4, train: 0, fans: 0.008 },
+  shoot: { label: 'Photo shoot', icon: '📸', every: 4, energy: 3, train: 0.3, fans: 0.015 },
+  campaign: { label: 'Ad campaign day', icon: '🎬', every: 3, energy: 5, train: 0.4, fans: 0.025 },
+  media: { label: 'Media day', icon: '🎙️', every: 3, energy: 0, train: 0, drill: 1, fans: 0 },
+  clinic: { label: 'Youth clinic', icon: '🏫', every: 4, energy: 0, train: 0, drill: 1, fans: 0 },
+  none: { label: 'No duties', icon: '✅', every: 0, energy: 0, train: 0, fans: 0 },
+};
+// [deals] Story events about your brand image. fx: press = brand mood (every deal; brands walk below 20),
+// buzz = followers (share), plus the usual keys (rep, morale, energy, trust, form). The LAST choice is the quiet one.
+// {brand} {mates} (teammates / partner) {org} (league / tour) placeholders.
+export const DEAL_EVENTS = [
+  { id: 'deal-interview', when: 'loss', title: 'Heated interview', text: 'A reporter asks about the loss and you feel your face go hot. {brand} are watching the clip.',
+    choices: [
+      { id: 'own', label: 'Own it, credit the other team', fx: { press: 3, rep: 1 } },
+      { id: 'blast', label: 'Blast the referees on camera', fx: { press: -24, rep: 2, morale: 2 }, risk: 'Great clip, angry sponsors' },
+      { id: 'walk', label: 'Walk out of the room', fx: { press: -8 } },
+    ] },
+  { id: 'deal-slump', when: 'slump', title: 'Slump talk', text: 'Your numbers have dipped and the talk shows smell blood. {brand} ask what is going on.',
+    choices: [
+      { id: 'film', label: 'Extra film sessions, no excuses', fx: { energy: -6, form: 0.2, press: 4 } },
+      { id: 'blame', label: 'Blame your {mates}', fx: { press: -18, trust: -4 }, risk: 'Brands hate a blame game' },
+      { id: 'quiet', label: 'Keep your head down', fx: { press: -4 } },
+    ] },
+  { id: 'deal-scuffle', when: 'any', title: 'Scuffle at the net', text: 'Words at the net turn into shoving. The {org} fines you, benches you from practice for a week, and the clip is everywhere.',
+    choices: [
+      { id: 'sorry', label: 'Apologise and do community service', fx: { press: -4, rep: -2, energy: -6 } },
+      { id: 'fight', label: 'Call the suspension a joke', fx: { press: -30, rep: 1 }, risk: 'Sponsors may pull out' },
+      { id: 'silent', label: 'Say nothing', fx: { press: -14 } },
+    ] },
+  { id: 'deal-viral', when: 'win', title: 'Viral highlight', text: 'Your big play from the last match is all over social media. {brand} want to ride the wave.',
+    choices: [
+      { id: 'post', label: 'Post it, tag your sponsors', fx: { press: 8, buzz: 0.06 } },
+      { id: 'team', label: 'Share the credit with your {mates}', fx: { press: 3, trust: 3, buzz: 0.02 } },
+      { id: 'skip', label: 'Leave it', fx: {} },
+    ] },
 ];
 // Sponsor tiers by reputation needed.
 export const SPONSOR_TIERS = [

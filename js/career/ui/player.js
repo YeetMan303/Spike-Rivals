@@ -3,6 +3,7 @@
 import { RATING_KEYS, RATING_LABELS } from '../../data/teams.js';
 import { drawPlayerFigure } from '../../ui/teambuilder.js';
 import { el, card, stat, tag, li, bar, ovr, pct, moneyLines, RATING_ICON, POS_LONG } from './widgets.js';
+import { renderDeals } from './deals.js'; // [deals]
 
 const me = (ctx) => { try { return ctx.C.getPlayer(ctx.career, ctx.career.userPlayerId); } catch { return null; } };
 
@@ -69,42 +70,11 @@ function dealsTab(ctx, main, hub) {
   })]));
   grid.appendChild(cc);
 
-  // sponsor offers
-  let so = []; try { so = C.getSponsorOffers(career) || []; } catch { /* ignore */ }
-  const oc = card('Sponsor offers', [], so.length ? 'teal' : '', so.length ? `${so.length} new` : '');
-  const ol = el('div', 'cr-list');
-  for (const o of so) {
-    const row = el('div', 'cr-li');
-    const g = el('div', 'grow', [el('b', '', `${o.brand}`), el('span', '', `${o.category || ''}${o.tagline ? ' · “' + o.tagline + '”' : ''}`),
-      el('span', '', `${o.perSeasonLabel || C.formatMoney(o.perSeason || 0)}/season · ${o.seasons} season${o.seasons > 1 ? 's' : ''}${o.exclusive ? ' · exclusive' : ''}`)]);
-    if (o.bonus?.text) g.appendChild(el('span', '', '🎯 ' + o.bonus.text));
-    if (o.conflict) g.appendChild(el('span', 'cr-down', '⚠ ' + o.conflict));
-    row.append(g, B('Sign', 'small primary', () => act(() => C.acceptSponsor(career, o.id), `Signed with ${o.brand}`)));
-    ol.appendChild(row);
-  }
-  if (!so.length) ol.appendChild(el('p', 'cr-dim', 'No offers this week.'));
-  oc.appendChild(ol);
-  grid.appendChild(oc);
-
-  // active sponsors
-  let active = []; try { active = C.getSponsors(career) || []; } catch { /* ignore */ }
-  const ac = card('Your sponsors', [], '', `${active.length} active`);
-  const al = el('div', 'cr-list');
-  for (const s of active) {
-    const m = /(\d+)\s*\/\s*(\d+)/.exec(s.progress || '');
-    const row = el('div', 'cr-li');
-    const g = el('div', 'grow', [el('b', '', `${s.brand}`), el('span', '', `${s.category || ''} · ${C.formatMoney(s.perSeason || 0)}/season · ${s.seasonsLeft ?? '?'} left`)]);
-    if (s.bonus?.text) g.appendChild(el('span', '', '🎯 ' + s.bonus.text));
-    if (m) { const b = bar(+m[1] / Math.max(1, +m[2]), 'hot'); b.style.marginTop = '4px'; g.appendChild(b); g.appendChild(el('span', '', s.progress)); }
-    row.append(g, B('Drop', 'small ghost', () => ctx.modal(`Drop ${s.brand}?`, (body, close) => {
-      body.appendChild(el('p', '', 'Ending a deal early costs a little reputation. The money stops now.'));
-      body.appendChild(el('div', 'cr-acts', [B('Drop the deal', 'red', () => { close(); act(() => C.dropSponsor(career, s.id), 'Deal ended'); }), B('Keep it', 'ghost', () => close())]));
-    })));
-    al.appendChild(row);
-  }
-  if (!active.length) al.appendChild(el('p', 'cr-dim', 'No deals yet. Win, put up numbers and grow your reputation to get brands calling.'));
-  ac.appendChild(al);
-  grid.appendChild(ac);
+  // [deals] brand deals: fame ladder, offers (sign / haggle / pass), this week's brand work, your deals, history
+  try {
+    renderDeals({ view: C.getDealsView(career), mode: 'player', B, S: ctx.S, act, toast: ctx.toast, modal: ctx.modal, persist: ctx.persist, after: () => ctx.rerender(), fmt: C.formatMoney,
+      api: { sign: (id) => C.acceptSponsor(career, id), haggle: (id, a) => C.haggleSponsor(career, id, a), decline: (id) => C.declineSponsor(career, id), drop: (id) => C.dropSponsor(career, id), duty: (id, k) => C.setDealDuty(career, id, k) } }, grid);
+  } catch (e) { console.error(e); grid.appendChild(card('Brand deals', [el('p', 'cr-dim', 'Brand deals could not be shown.')])); }
 
   // money
   let fin = null; try { fin = C.getFinances(career); } catch { /* ignore */ }

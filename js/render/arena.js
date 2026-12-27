@@ -617,5 +617,6 @@ export function buildArena({ quality = 'high', anisotropy = 4 } = {}) {
   function setNetHeight(height) { net.position.y = height - 2.43; }
 
   const parts = { freeZone, boardFace }; // [coliseum] the coliseum dresses these in championship trim
-  return { group, setQuality, setTeams, update, dispose, benches, setVenue, setCourtSize, setNetHeight, courtSize, parts }; // [coliseum]
+  parts.setBrandBoards = (list) => adTex.userData.setBrands?.(list); // [deals] career brand panels on the courtside boards (redraws the one board texture)
+  return { group, setQuality, setTeams, update, dispose, benches, setVenue, setCourtSize, setNetHeight, courtSize, parts, setBeachFinals: (on) => beach.setFinals(on), beachCelebrate: () => beach.celebrate(), setBeachTitle: (t) => beach.setFinalsTitle?.(t) }; // [coliseum] [sand] setBeachFinals, beachCelebrate [intl] setBeachTitle
 }

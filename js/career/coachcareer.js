@@ -9,6 +9,7 @@ import { applyDrill } from './progress.js';
 import { maybeEvent, expireEvents } from './events.js';
 import { standings, finishLabel } from './season.js';
 import * as state from './state.js';
+import { afterSign as afterSignDeals } from './deals.js'; // [deals]
 
 const BOARD_START = 60;
 
@@ -87,6 +88,7 @@ export function chooseTeam(c, teamId) {
   if (c.userTeamId && !c.user.fired) return { ok: false, reason: 'You already have a team (use job offers to move)' };
   takeTeam(c, team);
   addNews(c, 'board', `${c.user.coachName} is the new head coach of the ${team.name}. Board goal: ${c.user.expectation.goal.toLowerCase()}.`, 'good', [team.id], { user: true });
+  afterSignDeals(c); // [deals] a first club partner offer (kit sponsor) waits when you take a job
   return { ok: true };
 }
 

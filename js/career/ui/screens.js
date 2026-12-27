@@ -18,6 +18,8 @@ import { el, button, segs, chip, jersey, ovr, bar, stat, card, tag, pos, li, mod
 import { playerTabs } from './player.js';
 import { coachTabs } from './coach.js';
 import { leagueTab, seasonEndScreen } from './league.js';
+import * as IU from './intl.js'; // [intl] World Ranking, national teams, international events
+import { createSandUi } from './sand.js'; // [sand] the sand tour career screens
 
 const LAST_KEY = 'spikeline.career.last';
 // New careers get a random seed; tests can pin it with globalThis.__slCareerSeed.
@@ -114,16 +116,16 @@ export function createCareerUi(host) {
     const n = info.slot;
     if (info.empty) {
       const b = el('button', 'cr-slot empty', [el('span', 'plus', '+'), el('b', '', 'New career'), el('span', '', `Slot ${n}`)]);
-      b.type = 'button'; b.addEventListener('click', () => { host.sfx?.click?.(); slot = n; newCareerRole(); });
+      b.type = 'button'; b.addEventListener('click', () => { host.sfx?.click?.(); slot = n; newCareerType(); }); // [sand] indoor league or sand tour first
       return b;
     }
     if (info.corrupt) {
       const b = el('button', 'cr-slot', [el('span', 'n', `Slot ${n}`), el('b', '', 'Save damaged'), el('span', '', 'This save could not be read. Tap to start a new career here.')]);
-      b.type = 'button'; b.addEventListener('click', () => { slot = n; newCareerRole(); });
+      b.type = 'button'; b.addEventListener('click', () => { slot = n; newCareerType(); }); // [sand]
       return b;
     }
     const sm = info.summary || {};
-    const role = sm.role === 'coach' ? '📋 Coach' : '🏐 Player';
+    const role = sm.mode === 'sand' ? `${sm.icon || '🏖'} Sand tour` : `${sm.icon || '🏟'} Indoor · ${sm.role === 'coach' ? 'Coach' : 'Player'}`; // [sand] the slot shows which career it holds
     const when = sm.savedAt ? new Date(sm.savedAt).toLocaleDateString() : '';
     const b = el('div', 'cr-slot');
     b.setAttribute('role', 'button'); b.tabIndex = 0;
@@ -151,6 +153,7 @@ export function createCareerUi(host) {
     let c = null;
     try { c = C.load(n); } catch (e) { console.error(e); }
     if (!c) { toast('That save could not be read. You can start a new career in its slot.', 4); startScreen(); return; }
+    if (c.mode === 'sand') { career = null; slot = n; try { localStorage.setItem(LAST_KEY, String(n)); } catch { /* ignore */ } sandUi.resume(c, n); return; } // [sand]
     career = c; slot = n; tab = 'home';
     try { localStorage.setItem(LAST_KEY, String(n)); } catch { /* ignore */ }
     resume();
@@ -168,8 +171,20 @@ export function createCareerUi(host) {
   // ------------------------------------------------------------------ new career wizard
   const draft = { role: 'player', division: 'boys', matchLength: 'set25', difficulty: 'normal', name: '', pos: 'OH', num: 7, look: null, coachName: '' };
 
-  function newCareerRole() {
+  // [sand] new career, step 1: which career (indoor league or sand tour)
+  const sandUi = createSandUi(host, { back: () => startScreen(), save: (c, n) => C.save(c, n), lastKey: LAST_KEY }); // [sand]
+  function newCareerType() { // [sand]
     const { p, body } = host.panel('New career', () => startScreen());
+    const pick = el('div', 'cr-choices');
+    const mk = (ic, title, text, fn) => { const b = el('button', 'cr-choice', [el('span', 'ic', ic), el('b', 't', title), el('span', 'cr-dim', text)]); b.type = 'button'; b.dataset.mode = title; b.addEventListener('click', () => { host.sfx?.click?.(); fn(); }); return b; };
+    pick.append(mk('🏟️', 'Indoor league', 'Six a side in a 12-club pro league: player or coach, playoffs and the Championship Final in the Coliseum.', () => newCareerRole()),
+      mk('🏖️', 'Sand tour', 'Two a side on the world beach tour: pick a partner, chase ranking points and prize money, play the Tour Finals.', () => sandUi.create(slot)));
+    body.appendChild(pick);
+    host.show(p);
+  } // [sand]
+
+  function newCareerRole() {
+    const { p, body } = host.panel('New career', () => newCareerType()); // [sand] back to the career type
     const pick = el('div', 'cr-choices');
     const mk = (role, ic, title, text) => {
       const b = el('button', `cr-choice${draft.role === role ? ' sel' : ''}`, [el('span', 'ic', ic), el('b', 't', title), el('span', 'cr-dim', text)]);
@@ -223,6 +238,7 @@ export function createCareerUi(host) {
     form.appendChild(host.row('Name', name));
     form.appendChild(host.row('Position', S(POS_OPTS, draft.pos, (k) => { draft.pos = k; redraw(); })));
     form.appendChild(host.row('Number', num));
+    form.appendChild(host.row('Country', IU.countryPicker(ctx, draft))); // [intl]
     const skins = el('div', 'cr-swatches');
     SKIN_TONES.forEach((col, i) => {
       const s = el('button', `cr-sw${draft.look.skin === i ? ' on' : ''}`); s.type = 'button'; s.style.background = col; s.setAttribute('aria-label', 'Skin tone ' + (i + 1));
@@ -265,6 +281,7 @@ export function createCareerUi(host) {
     const name = el('input', 'inp'); name.maxLength = 22; name.placeholder = 'Coach name'; name.value = draft.coachName; name.style.width = '220px';
     name.addEventListener('input', () => { draft.coachName = name.value; });
     body.appendChild(host.row('Name', name));
+    body.appendChild(host.row('Country', IU.countryPicker(ctx, draft))); // [intl]
     body.appendChild(el('p', 'cr-dim', 'Next, pick the club you take over. Contenders expect a title now; rebuilding clubs give you time but fewer stars.'));
     const a = el('div', 'actions');
     a.appendChild(B('Pick your team ▶', 'big primary', () => {
@@ -278,7 +295,7 @@ export function createCareerUi(host) {
 
   function createCareer(opts) {
     try {
-      career = C.newCareer({ seed: newSeed(), ...opts });
+      career = C.newCareer({ seed: newSeed(), country: draft.country, ...opts }); // [intl] country
     } catch (e) { console.error(e); toast('Could not start the career.'); return; }
     tab = 'home';
     persist();
@@ -418,7 +435,7 @@ export function createCareerUi(host) {
     const out = {};
     for (const a of hub.alerts || []) {
       if (/drill/i.test(a.text || '')) { out.train = (out.train || 0) + 1; continue; }
-      const k = { offer: career.role === 'coach' ? 'office' : 'deals', sponsor: 'deals', contract: career.role === 'coach' ? 'team' : 'deals',
+      const k = { offer: career.role === 'coach' ? 'office' : 'deals', sponsor: career.role === 'coach' ? 'office' : 'deals', contract: career.role === 'coach' ? 'team' : 'deals',
         lineup: 'team', roster: 'team', draft: 'market', board: 'office', injury: career.role === 'coach' ? 'team' : 'home', event: 'home' }[a.kind];
       if (k && k !== 'home') out[k] = (out[k] || 0) + 1;
     }
@@ -444,7 +461,9 @@ export function createCareerUi(host) {
     main.appendChild(grid);
     grid.appendChild(nextMatchCard(hub));
     if (career.role === 'player' && hub.player) grid.appendChild(playerCard(hub.player));
+    if (career.role === 'player' && hub.player) try { IU.rankStrip(ctx, hub, grid.lastChild); } catch (e) { console.error(e); } // [intl] World Ranking line in the You card
     if (career.role === 'coach' && hub.coach) grid.appendChild(coachCard(hub.coach, hub));
+    try { const ic = IU.hubCard(ctx, hub); if (ic) grid.appendChild(ic); } catch (e) { console.error(e); } // [intl] World Ranking / national team
     // what just happened + things that need you
     const top = el('div', 'cr-hubtop');
     if (lastRecap && lastRecap.season === career.season && lastRecap.week === career.week && lastRecap.phase === career.phase) {
@@ -458,7 +477,7 @@ export function createCareerUi(host) {
     }
     let events = [];
     try { events = C.getEvents(career) || []; } catch { /* ignore */ }
-    if (events.length) top.appendChild(alertBtn('📰', events[0].title || 'Something happened', `${events.length > 1 ? events.length + ' stories need' : 'A story needs'} your call`, 'sun', () => eventsFlow()));
+    if (events.length && !IU.owns(career)) top.appendChild(alertBtn('📰', events[0].title || 'Something happened', `${events.length > 1 ? events.length + ' stories need' : 'A story needs'} your call`, 'sun', () => eventsFlow())); // [intl] club stories wait until the international event is over
     for (const a of (hub.alerts || []).filter((x) => x.kind !== 'event').slice(0, 3)) {
       top.appendChild(alertBtn(alertIcon(a.kind), a.text, '', a.kind === 'injury' || a.kind === 'board' ? '' : 'teal', () => alertGo(a)));
     }
@@ -476,11 +495,11 @@ export function createCareerUi(host) {
   }
   function alertGo(a) {
     const r = career.role;
-    const map = { offer: r === 'coach' ? ['office'] : ['deals'], sponsor: ['deals'], contract: r === 'coach' ? ['team', 'roster'] : ['deals'],
+    const map = { offer: r === 'coach' ? ['office'] : ['deals'], sponsor: r === 'coach' ? ['office'] : ['deals'], contract: r === 'coach' ? ['team', 'roster'] : ['deals'],
       lineup: ['team', 'lineup'], roster: ['team', 'roster'], draft: ['market', 'draft'], board: ['office'], injury: r === 'coach' ? ['team', 'roster'] : ['me'] };
     if (a.action === 'offers' || (a.kind === 'offer' && r === 'player' && (C.getOffers(career) || []).length && career.phase !== 'regular')) { offersList(false); return; }
     if (/drill/i.test(a.text || '')) { ctx.go('train'); return; }
-    if (a.action === 'sponsors') { ctx.go('deals'); return; }
+    if (a.action === 'sponsors') { ctx.go(career.role === 'coach' ? 'office' : 'deals'); return; } // [deals] coach: Office > Partners
     if (a.action === 'jobs') { jobOffers(); return; }
     if (a.action === 'contracts') { ctx.go('team', 'roster'); return; }
     const m = map[a.kind];
@@ -488,6 +507,7 @@ export function createCareerUi(host) {
   }
 
   function nextMatchCard(hub) {
+    if (IU.owns(career)) return IU.phaseCard(ctx, hub); // [intl] the international event replaces the club match card
     const fx = hub.nextFixture;
     if (fx) {
       const c = card(fx.stageLabel || 'Next match', [], fx.stage === 'final' ? 'sun' : '', fx.week ? `Week ${fx.week}` : '');
@@ -807,6 +827,7 @@ export function createCareerUi(host) {
     try { r = C.advanceWeek(career); } catch (e) { console.error(e); toast('Could not advance the career.'); rerender(); return; }
     persist();
     const after = career.phase;
+    try { if (IU.afterAdvance(ctx, before, after)) { lastRecap = null; tab = 'home'; return; } } catch (e) { console.error(e); } // [intl] call-ups, opening, medal ceremony
     if (after === 'offseason-review' && before !== 'offseason-review') { seasonEnd(); return; }
     if (after === 'preseason' && before !== 'preseason') { newSeasonMoment(r); return; }
     const evs = (r?.events || []).filter((e) => e && e.text);
@@ -816,7 +837,7 @@ export function createCareerUi(host) {
     rerender(true);
     // a new story that needs a decision opens by itself (once per week)
     let pend = []; try { pend = C.getEvents(career) || []; } catch { /* ignore */ }
-    if (pend.length) eventsFlow();
+    if (pend.length && !IU.owns(career)) eventsFlow(); // [intl] not during the international event
   }
 
   function seasonEnd() { seasonEndScreen(ctx, () => { advanceAndRecap(); }); }

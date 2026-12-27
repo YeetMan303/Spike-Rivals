@@ -1,7 +1,8 @@
 // Spikeline career: hall of fame score (any player).
 import { ovr } from './state.js';
+import { MEDAL_AWARD_PTS } from './intldata.js'; // [intl]
 
-const AWARD_PTS = { MVP: 12, 'Finals MVP': 6, Champion: 8, 'Best Setter': 6, 'Best Libero': 6, 'Rookie of the Year': 3, 'Top Scorer': 4 };
+const AWARD_PTS = { MVP: 12, 'Finals MVP': 6, Champion: 8, 'Best Setter': 6, 'Best Libero': 6, 'Rookie of the Year': 3, 'Top Scorer': 4, ...MEDAL_AWARD_PTS }; // [intl] medals
 
 export function hofBreakdown(c, p) {
   const s = p.stats.career;

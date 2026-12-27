@@ -4,6 +4,13 @@
 //
 // ============================================================================================
 // CHANGELOG for the UI agent (newest first)
+// - [deals] v1.4: BRAND DEALS for both roles (and the sand tour, js/career/beach): getDealsView (everything the Deals screen
+//         shows), haggleSponsor, declineSponsor, setDealDuty, buyFacility (coach); getSponsorOffers/getSponsors/acceptSponsor/
+//         dropSponsor now work for coaches too (club partners). matchConfig() carries cfg.brands for the renderer (shoes,
+//         kit patch, headband, courtside boards); the sim ignores it. Old sponsor records migrate on load.
+// - [intl] v1.3: international play: getRanking, getIntlHub (also getHub().intl), getIntlEvent, intlNextMatch and the
+//         intl* match calls, setCountry/getCountries, respondCoachInvite, getHistory().international; newCareer({country});
+//         new phase 'offseason-intl' (see the [intl] section at the bottom).
 // - v1.2: getHub().actions is ordered with the primary action first (exactly one action is primary).
 //         Note: in 'offseason-draft' a coach is on the clock up to twice (round 1 and round 2 pick); while on the
 //         clock the primary action is 'draft' (draftPick), and 'advance' ("Auto-draft & continue") auto-picks.
@@ -65,6 +72,8 @@ import * as league from './league.js';
 import * as events from './events.js';
 import { formatMoney as fmtMoney } from './format.js';
 import { DRILLS, SHOP_ITEMS, STAFF_ROLES } from './data.js';
+import * as intl from './intl.js'; // [intl] World Ranking, national teams, international events
+import * as deals from './deals.js'; // [deals] brand deals (all roles)
 
 core.bindModules({ league, player: pc, coach: cc, market, season });
 
@@ -90,7 +99,7 @@ export { DRILLS, SHOP_ITEMS, STAFF_ROLES };
  * @returns {object} career  (plain JSON; keep it and pass it to every other call)
  * @example newCareer({ role: 'player', division: 'girls', seed: 42, player: { name: 'Rae Collins', pos: 'OH' } })
  */
-export function newCareer(opts = {}) { return core.newCareer(opts); }
+export function newCareer(opts = {}) { const c = core.newCareer(opts); intl.ensureIntl(c, opts.country || opts.player?.country); return c; } // [intl] opts.country: NATIONS code
 
 /**
  * The 12 league teams that a coach career with this seed/division would start with (for a "pick your team"
@@ -121,7 +130,7 @@ export function previewTeams(opts = {}) { return cc.previewTeams(opts); }
  *                 jobSecurity:'Safe'|'Stable'|'Warm seat'|'Hot seat', drillsLeft, scoutPoints, fired:boolean }
  * Alerts: [{ kind:'injury'|'event'|'offer'|'contract'|'draft'|'lineup'|'sponsor'|'board'|'roster', text, action? }]
  */
-export function getHub(career) { return views.getHub(career); }
+export function getHub(career) { return intl.decorateHub(career, views.getHub(career)); } // [intl] hub.intl + event-phase labels
 
 /**
  * The user's next match, or null when there is none to play right now (offseason, eliminated, or already played).
@@ -148,7 +157,7 @@ export function matchTeams(career, fixture) { return season.matchTeams(career, f
  * @returns {{ points:number, lastPoints:number, bestOf:1|3, difficulty:string, division:'boys'|'girls',
  *   venue:'indoor'|'coliseum', firstServe:0|1 }}
  */
-export function matchConfig(career, fixture) { return season.matchConfig(career, fixture); }
+export function matchConfig(career, fixture) { return withBrands(career, season.matchConfig(career, fixture)); } // [deals] cfg.brands
 
 /**
  * createSession `humans` for a career match. Player role: [{hid:'me', team:0, mode:'lock', pos}].
@@ -184,7 +193,17 @@ export function simulateUserMatch(career, fixtureId, opts) { return season.simul
  * review -> draft -> free agency -> next season's preseason.
  * @returns {{ ok:true, events: Array<{ kind:string, text:string, tone:'good'|'bad'|'info' }>, phase:string }}
  */
-export function advanceWeek(career) { return season.advanceWeek(career); }
+export function advanceWeek(career) { // [deals] afterAdvance: brand reactions to call-ups made at the season's turn
+  const n0 = career.news.length, last = n0 ? career.news[n0 - 1].id : null;
+  const r = season.advanceWeek(career);
+  try {
+    deals.afterAdvance(career);
+    const i = last ? career.news.findIndex((x) => x.id === last) + 1 : 0;
+    const seen = new Set(r.events.map((e) => e.text));
+    for (const n of career.news.slice(i)) if (!seen.has(n.text)) r.events.push({ kind: n.kind, text: n.text, tone: n.tone });
+  } catch (e) { /* deals never block a week */ }
+  return r;
+}
 
 /** Standings table: [{ rank, teamId, name, abbr, colors, played, wins, losses, setsWon, setsLost, pointsFor,
  *  pointsAgainst, leaguePoints, streak:'W3', isUser, clinched:boolean }] */
@@ -228,7 +247,7 @@ export function getAwards(career, seasonNo) { return views.getAwards(career, sea
 
 /** History: { champions:[{season, teamName, runnerUp, score, finalsMvp}], seasons:[{season, champion, mvp,
  *  userTeam, userRecord, userFinish}], records:[{label, value, holder, season}], hallOfFame:[{name, pos, score}] } */
-export function getHistory(career) { return views.getHistory(career); }
+export function getHistory(career) { const h = views.getHistory(career); try { h.international = intl.intlHistory(career); } catch { h.international = null; } return h; } // [intl] h.international
 
 /** Finances. Coach: { cash, payroll, cap, capRoom, revenueSeason, expensesSeason, staffCost, budgetLabel, lines[] }.
  *  Player: { cash, salary, sponsorIncome, expenses, netWorthLabel, lines[] }. */
@@ -246,7 +265,7 @@ export function setSetting(career, key, value) { return core.setSetting(career, 
  *     pitch:string, expectedStarts:string, kind:'entry'|'resign'|'free-agent' }]. Coach role: [] (see getJobOffers). */
 export function getOffers(career) { return pc.getOffers(career); }
 /** Sign the offer. @returns {{ ok, reason?, teamName? }} */
-export function acceptOffer(career, offerId) { return pc.acceptOffer(career, offerId); }
+export function acceptOffer(career, offerId) { const r = pc.acceptOffer(career, offerId); if (r.ok) deals.afterSign(career); return r; } // [deals] first brand deal
 /** Ask your agent to push an offer: ask 'money'|'years'|'role'. Can improve it or (rarely) the team walks.
  *  @returns {{ ok, success:boolean, withdrawn:boolean, text, offer? }} */
 export function negotiateOffer(career, offerId, ask) { return pc.negotiateOffer(career, offerId, ask); }
@@ -257,13 +276,41 @@ export function setTrainingFocus(career, focus, workload) { return pc.setTrainin
 
 /** Sponsor offers waiting: [{ id, brand, category, tagline, perSeason, perSeasonLabel, seasons, bonus:{stat,target,money,
  *  text:'25 aces this season: +$40K'}, minReputation, exclusive:boolean, conflict:null|string }] */
-export function getSponsorOffers(career) { return pc.getSponsorOffers(career); }
+export function getSponsorOffers(career) { return deals.getOffers(career); } // [deals] all roles
 /** Your active sponsors: [{ id, brand, category, perSeason, seasonsLeft, bonus, progress:'12/25 aces' }] */
-export function getSponsors(career) { return pc.getSponsors(career); }
+export function getSponsors(career) { return deals.getActive(career); } // [deals]
 /** @returns {{ok, reason?}} reason e.g. 'You already rep a shoe brand (exclusive)' */
-export function acceptSponsor(career, offerId) { return pc.acceptSponsor(career, offerId); }
+export function acceptSponsor(career, offerId) { return deals.signDeal(career, offerId); } // [deals]
 /** End a deal early (small reputation hit). @returns {{ok, reason?}} */
-export function dropSponsor(career, sponsorId) { return pc.dropSponsor(career, sponsorId); }
+export function dropSponsor(career, sponsorId) { return deals.dropDeal(career, sponsorId); } // [deals]
+
+// ------------------------------------------------------------------ [deals] brand deals (js/career/deals.js)
+/** Everything the Deals screen shows: { mode:'player'|'coach'|'sand', fans, fansLabel, tier, tierLabel, ladder:[{id,label,icon,open,
+ *  need:'any'|'all', goals:[{text,done}]}], next, slots:{used,max}, offers:[Offer], deals:[Deal], duties:[{dealId,brand,label,icon,
+ *  energy,train,drill,skip}], energyCost, trainCut, hint, history:[{season,brand,tier,how:'ended'|'cut'|'walked'|'dropped',why}],
+ *  earnedSeasonLabel, earnedCareerLabel, facility (coach) }. Offer/Deal: { id, brand, word, colors:{main,text,accent}, mark, category,
+ *  tier, tierLabel, perSeasonLabel, seasons, terms:[{kind:'stat'|'event'|'key', text, progress, frac, paid, missed}], dutyText, mood,
+ *  moodLabel, signature, conflict?, canHaggle?, final? } */
+export function getDealsView(career) { return deals.getDealsView(career); }
+/** Haggle: ask 'money'|'shorter'|'lighter'. @returns {{ ok, outcome:'accepted'|'middle'|'firm'|'walked', text, offer? }} */
+export function haggleSponsor(career, offerId, ask) { return deals.haggleDeal(career, offerId, ask); }
+/** Pass on an offer. */
+export function declineSponsor(career, offerId) { return deals.declineDeal(career, offerId); }
+/** This week's brand work: skip (true) or do (false) a duty. Skipping upsets the brand. */
+export function setDealDuty(career, dealId, skip) { return deals.setDuty(career, dealId, skip); }
+/** Coach: upgrade the club's training centre with club cash. */
+export function buyFacility(career) { return deals.buyFacility(career); }
+/** Brand gear and boards for a career match (also inside matchConfig().brands). */
+export function matchBrands(career) { return deals.matchBrands(career, userPid(career)); }
+function userPid(career) {
+  if (career.role !== 'player') return null;
+  const ids = career.pendingMatch?.ids?.[0];
+  const i = Array.isArray(ids) ? ids.indexOf(career.userPlayerId) : -1;
+  if (i >= 0) return i;
+  const me = core.userPlayer(career);
+  return me ? ({ S: 0, OH: 1, MB: 2, OPP: 3, L: 6 }[me.pos] ?? 1) : 1;
+}
+function withBrands(career, cfg) { try { const b = deals.matchBrands(career, userPid(career)); if (b) cfg.brands = b; } catch { /* decoration only */ } return cfg; }
 /** Ask out. The front office moves you within a few weeks (before the deadline, week 15) or in the offseason.
  *  @returns {{ok, reason?, text}} */
 export function requestTrade(career) { return pc.requestTrade(career); }
@@ -282,7 +329,7 @@ export function retire(career) { return pc.retire(career); }
 /** Team choices (coach, before a team is picked, or after being fired: see getJobOffers). Same shape as previewTeams. */
 export function getTeamChoices(career) { return cc.getTeamChoices(career); }
 /** Take over a team (start of a coach career). @returns {{ok, reason?}} */
-export function chooseTeam(career, teamId) { return cc.chooseTeam(career, teamId); }
+export function chooseTeam(career, teamId) { const r = cc.chooseTeam(career, teamId); if (r && r.ok) deals.afterSign(career); return r; } // [deals] first club partner
 /** Job offers (coach: after a strong season or after being fired; player: after retiring):
  *  [{ id, teamId, teamName, abbr, colors, ovr, expectation, years, text }] */
 export function getJobOffers(career) { return cc.getJobOffers(career); }
@@ -373,3 +420,33 @@ export function ovrOf(player) { return core.ovr(player); }
 export function previewMatch(career, homeId, awayId) { return quick.previewMatch(career, homeId, awayId); }
 /** Training preview for a drill (who gains what), no changes made. */
 export function previewDrill(career, drillId, group) { return progress.previewDrill(career, drillId, group); }
+
+// ------------------------------------------------------------------ [intl] international play (js/career/intl.js)
+// World Ranking (top 10 at the cut = national-team call-up), the international events (INTL_EVENTS: the big games
+// every 4 seasons, the smaller world championship in the other even seasons), national-team matches, medals.
+// Phase 'offseason-intl' sits between 'offseason-review' and 'offseason-draft' in event seasons; advanceWeek plays
+// one event round per call. nextFixture() is null in that phase: use intlNextMatch() and the intl* match calls.
+/** Event names/constants (rename the events in js/career/intldata.js INTL_EVENTS only). */
+export const INTL_EVENTS = intl.INTL_EVENTS; // [intl]
+export const INTL_CUT = intl.CUT_SIZE; // [intl]
+/** [{ code, name, flag (emoji), flagSpec:{type, colors[]}, kit }] */
+export function getCountries() { return intl.getCountries(); } // [intl]
+/** Change the user's country (allowed once; not while a selection is on). @returns {{ok, reason?}} */
+export function setCountry(career, code) { return intl.setCountry(career, code); } // [intl]
+/** World Ranking view: { list:[{rank, move, name, pos, ovr, teamAbbr, country, pts, parts, isUser, injured}], user, event, cut, ... } */
+export function getRanking(career, opts) { return intl.getRanking(career, opts); } // [intl]
+/** Hub summary (also in getHub().intl). */
+export function getIntlHub(career) { return intl.hubIntl(career); } // [intl]
+/** Running (or last finished) event: pools, knockout, squad, medals. */
+export function getIntlEvent(career) { return intl.getIntlEvent(career); } // [intl]
+/** Coach: accept/decline the national-team invitation. */
+export function respondCoachInvite(career, accept) { return intl.respondCoachInvite(career, accept); } // [intl]
+/** The user's national match this round (3D or sim), or null. */
+export function intlNextMatch(career) { return intl.intlNextMatch(career); } // [intl]
+export function intlMatchTeams(career, matchId) { return intl.intlMatchTeams(career, matchId); } // [intl]
+export function intlMatchConfig(career, matchId) { return intl.intlMatchConfig(career, matchId); } // [intl]
+export function intlMatchHumans(career, matchId) { return intl.intlMatchHumans(career, matchId); } // [intl]
+export function intlRecordMatch(career, matchId, result) { return intl.intlRecordMatch(career, matchId, result); } // [intl]
+export function intlSimulateMatch(career, matchId, opts) { return intl.intlSimulateMatch(career, matchId, opts); } // [intl]
+/** { events:[...], medals:[...] } newest first. */
+export function getIntlHistory(career) { return intl.intlHistory(career); } // [intl]

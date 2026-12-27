@@ -352,13 +352,15 @@ export function bannerTexture(text) {
   return liveTexture(c, draw);
 }
 
-/** Courtside boards strip (scrolls): stickers with the game's words on palette colours. */
+/** Courtside boards strip (scrolls): stickers with the game's words on palette colours.
+ *  [deals] tex.userData.setBrands([{ word, main, text, mark }]) puts up to 3 brand panels in slots 1, 3, 5 (redraws this one
+ *  canvas, no new texture); setBrands(null) restores the game's own words. */
 export function adBoardTexture() {
   const W = 2048;
   const H = 128;
   const c = makeCanvas(W, H);
   const g = c.getContext('2d');
-  const segs = [
+  const base = [
     { t: brandWord(), bg: PAL.indigo, fg: PAL.cream },
     { t: 'SIDE OUT', bg: PAL.sun, fg: PAL.ink },
     { t: 'DIG DEEP', bg: PAL.teal, fg: PAL.ink },
@@ -366,7 +368,8 @@ export function adBoardTexture() {
     { t: 'BLOCK PARTY', bg: PAL.indigo, fg: PAL.sun },
     { t: 'SERVE · SET · SPIKE', bg: PAL.cream, fg: PAL.ink },
   ];
-  const sw = W / segs.length;
+  let segs = base; // [deals]
+  const sw = W / base.length;
   const draw = () => {
     g.fillStyle = PAL.ink;
     g.fillRect(0, 0, W, H);
@@ -378,8 +381,8 @@ export function adBoardTexture() {
       g.lineTo(x0 + sw - 6, H - 10); g.lineTo(x0 + 6, H - 10);
       g.closePath();
       g.fillStyle = s.bg; g.fill();
-      // little spike band chip
-      spikeBand(g, x0 + 58, H / 2, 46, 34, 0, { edge: 4 });
+      // little spike band chip (a brand panel shows its mark instead) [deals]
+      if (s.mark) brandMark(g, s.mark, x0 + 58, H / 2, 30, s.fg, s.bg); else spikeBand(g, x0 + 58, H / 2, 46, 34, 0, { edge: 4 });
       g.save();
       g.font = font(Math.min(70, (sw - 140) / Math.max(5, s.t.length * 0.56)));
       g.textAlign = 'center'; g.textBaseline = 'middle';
@@ -390,7 +393,34 @@ export function adBoardTexture() {
   };
   const tex = liveTexture(c, draw);
   tex.wrapS = THREE.RepeatWrapping;
+  tex.userData.setBrands = (list) => { segs = brandSegs(base, list); draw(); tex.needsUpdate = true; }; // [deals]
   return tex;
+}
+
+/** [deals] Board segments with brand panels in slots 1, 3, 5 (the game's own words stay in 0, 2, 4). */
+export function brandSegs(base, list) {
+  const out = base.slice();
+  const L = Array.isArray(list) ? list.filter((b) => b && b.word).slice(0, 3) : [];
+  L.forEach((b, i) => { out[1 + i * 2] = { t: String(b.word).toUpperCase().slice(0, 14), bg: b.main || PAL.indigo, fg: readable(b.main || PAL.indigo, b.text || PAL.cream), mark: b.mark || 'star' }; });
+  return out;
+}
+
+/** [deals] A brand's little logo glyph (all invented): bolt, star, ring, wave, chevron, drop, leaf, spark. Ink-edged. */
+export function brandMark(g, mark, x, y, r, col, bg) {
+  g.save();
+  g.translate(x, y);
+  g.lineJoin = 'round'; g.lineCap = 'round';
+  g.fillStyle = col; g.strokeStyle = PAL.ink; g.lineWidth = Math.max(2, r * 0.16);
+  const P = (pts) => { g.beginPath(); pts.forEach(([a, b], i) => (i ? g.lineTo(a * r, b * r) : g.moveTo(a * r, b * r))); g.closePath(); g.stroke(); g.fill(); };
+  if (mark === 'bolt') P([[0.25, -1], [-0.45, 0.12], [-0.02, 0.12], [-0.25, 1], [0.5, -0.18], [0.06, -0.18]]);
+  else if (mark === 'star') { const pts = []; for (let k = 0; k < 10; k++) { const a = -Math.PI / 2 + k * Math.PI / 5, q = k % 2 ? 0.45 : 1; pts.push([Math.cos(a) * q, Math.sin(a) * q]); } P(pts); }
+  else if (mark === 'ring') { g.beginPath(); g.arc(0, 0, r * 0.9, 0, Math.PI * 2); g.stroke(); g.fill(); g.beginPath(); g.fillStyle = bg || PAL.ink; g.arc(0, 0, r * 0.42, 0, Math.PI * 2); g.fill(); g.stroke(); }
+  else if (mark === 'wave') { g.beginPath(); g.moveTo(-r, r * 0.2); g.quadraticCurveTo(-r * 0.5, -r * 0.9, 0, r * 0.05); g.quadraticCurveTo(r * 0.5, r * 0.9, r, -r * 0.3); g.lineTo(r, r * 0.55); g.quadraticCurveTo(r * 0.5, r * 1.2, 0, r * 0.55); g.quadraticCurveTo(-r * 0.5, -r * 0.2, -r, r * 0.75); g.closePath(); g.stroke(); g.fill(); }
+  else if (mark === 'chevron') P([[-0.95, -0.55], [0.05, 0.05], [-0.95, 0.65], [-0.45, 0.95], [0.95, 0.05], [-0.45, -0.85]]);
+  else if (mark === 'drop') { g.beginPath(); g.moveTo(0, -r); g.bezierCurveTo(r * 0.9, -0.1 * r, r * 0.8, r, 0, r); g.bezierCurveTo(-r * 0.8, r, -r * 0.9, -0.1 * r, 0, -r); g.closePath(); g.stroke(); g.fill(); }
+  else if (mark === 'leaf') { g.beginPath(); g.moveTo(-r * 0.9, r * 0.8); g.bezierCurveTo(-r, -r * 0.6, r * 0.2, -r, r * 0.95, -r * 0.9); g.bezierCurveTo(r, r * 0.1, r * 0.1, r * 0.95, -r * 0.9, r * 0.8); g.closePath(); g.stroke(); g.fill(); }
+  else { P([[0, -1], [0.22, -0.22], [1, 0], [0.22, 0.22], [0, 1], [-0.22, 0.22], [-1, 0], [-0.22, -0.22]]); }
+  g.restore();
 }
 
 /** Arena wall: night indigo, darker towards the roof, with slanted panel seams (one tile = 8 m x 16 m). */
